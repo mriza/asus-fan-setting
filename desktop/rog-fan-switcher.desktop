@@ -5,4 +5,6 @@ Comment=Atur profil kipas Factory Default, Auto Power Mode, Quiet, Balanced, ata
 Exec=/usr/local/bin/rog-fan-switcher
 Icon=sensors-fan-symbolic
 Terminal=false
+StartupNotify=true
 Categories=System;Settings;
+Keywords=asus;rog;zephyrus;fan;kipas;cooling;

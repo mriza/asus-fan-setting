@@ -79,6 +79,39 @@ class TestPackaging(unittest.TestCase):
         ):
             self.assertIn(legacy_path, install_text)
 
+    def test_desktop_entry_has_menu_metadata(self) -> None:
+        desktop_path = ROOT / "desktop" / "rog-fan-switcher.desktop"
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(desktop_path, encoding="utf-8")
+        entry = cp["Desktop Entry"]
+        self.assertEqual(entry["Type"], "Application")
+        self.assertEqual(entry["Name"], "ROG Fan Curve Switcher")
+        self.assertEqual(entry["Exec"], "/usr/local/bin/rog-fan-switcher")
+        self.assertEqual(entry["StartupNotify"], "true")
+        self.assertIn("kipas", entry["Keywords"])
+
+    def test_install_sh_is_update_aware_and_installs_systemwide_shortcut(self) -> None:
+        install_text = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("IS_UPDATE=0", install_text)
+        self.assertIn("IS_V1_UPGRADE=", install_text)
+        self.assertIn("systemctl stop asus-fan-watch.service", install_text)
+        self.assertIn("legacy-v1-backup", install_text)
+        self.assertIn(
+            'ln -sf "$OPT_DIR/desktop/rog-fan-switcher.desktop" /usr/share/applications/rog-fan-switcher.desktop',
+            install_text,
+        )
+        self.assertIn("rm -f /usr/local/share/applications/rog-fan-switcher.desktop", install_text)
+        self.assertIn("update-desktop-database /usr/share/applications", install_text)
+        self.assertIn("systemctl restart asus-fan-boot.service", install_text)
+        self.assertIn("systemctl restart asus-fan-watch.service", install_text)
+
+    def test_uninstall_sh_cleans_systemwide_and_local_desktop_shortcuts(self) -> None:
+        uninstall_text = (ROOT / "uninstall.sh").read_text(encoding="utf-8")
+        self.assertIn("/usr/share/applications/rog-fan-switcher.desktop", uninstall_text)
+        self.assertIn("/usr/local/share/applications/rog-fan-switcher.desktop", uninstall_text)
+        self.assertIn("update-desktop-database /usr/share/applications", uninstall_text)
+        self.assertIn("update-desktop-database /usr/local/share/applications", uninstall_text)
+
     def test_uninstall_sh_restores_and_cleans_legacy_and_new_units(self) -> None:
         uninstall_text = (ROOT / "uninstall.sh").read_text(encoding="utf-8")
         self.assertIn("/usr/local/bin/asus-fan-ctl reset || true", uninstall_text)

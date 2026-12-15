@@ -30,11 +30,13 @@ rm -f /usr/local/bin/asus-fan-ctl \
       /usr/local/bin/asus-fan-watcher \
       /usr/local/bin/rog-fan-switcher \
       /etc/sudoers.d/asus-fan-ctl \
+      /usr/share/applications/rog-fan-switcher.desktop \
       /usr/local/share/applications/rog-fan-switcher.desktop
 
 rm -rf "$OPT_DIR"
 rm -rf /var/lib/asus-fan-ctl
 
+update-desktop-database /usr/share/applications &>/dev/null || true
 update-desktop-database /usr/local/share/applications &>/dev/null || true
 
 echo "Uninstall selesai. Kurva kipas telah dikembalikan ke bawaan pabrik."

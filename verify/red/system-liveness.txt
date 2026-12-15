@@ -1,10 +1,10 @@
 # command: python3 verify/check_properties.py --property system-liveness
 # mutation: sync-skips-when-initialized (asus_fan/controller.py)
-# output_sha256: c3a79907358c1e57
+# output_sha256: 6a2d119cb2aa3137
 
 FAIL [system-liveness] (12 issues):
-  - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='balanced', system_power_mode='performance', hwmon_enable=2, applied_profile='factory') did not converge via sync
-  - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='auto', system_power_mode='performance', hwmon_enable=2, applied_profile='factory') did not converge via sync
+  - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='balanced', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') did not converge via sync
   - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='balanced', system_power_mode='balanced', hwmon_enable=2, applied_profile='factory') did not converge via sync
-  - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='performance', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') did not converge via sync
+  - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='auto', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') did not converge via sync
+  - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='performance', system_power_mode='performance', hwmon_enable=2, applied_profile='factory') did not converge via sync
   - Liveness failed: ModelState(initialized=True, factory_exists=True, user_mode='quiet', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') did not converge via sync
