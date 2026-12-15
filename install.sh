@@ -47,7 +47,7 @@ if [[ $IS_UPDATE -eq 1 ]]; then
 fi
 
 echo "==> 2. Memasang/memperbarui paket dan skrip ke ${OPT_DIR}/..."
-mkdir -p "$OPT_DIR/asus_fan" "$OPT_DIR/bin" "$OPT_DIR/systemd" "$OPT_DIR/desktop"
+mkdir -p "$OPT_DIR/asus_fan" "$OPT_DIR/assets" "$OPT_DIR/bin" "$OPT_DIR/systemd" "$OPT_DIR/desktop"
 rm -rf "$OPT_DIR/asus_fan/"*
 rm -f "$OPT_DIR/asus-fan-ctl" \
       "$OPT_DIR/asus-fan-service" \
@@ -55,6 +55,7 @@ rm -f "$OPT_DIR/asus-fan-ctl" \
       "$OPT_DIR/asus-fan-service.service" \
       "$OPT_DIR/asus-fan-wake.service"
 cp -a "${SCRIPT_DIR}/asus_fan/"*.py "$OPT_DIR/asus_fan/"
+install -m 0644 "${SCRIPT_DIR}/assets/asus-rog.png" "$OPT_DIR/assets/asus-rog.png"
 install -m 0755 "${SCRIPT_DIR}/bin/asus-fan-ctl" "$OPT_DIR/bin/asus-fan-ctl"
 install -m 0755 "${SCRIPT_DIR}/bin/rog-fan-switcher" "$OPT_DIR/bin/rog-fan-switcher"
 install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-boot.service" "$OPT_DIR/systemd/asus-fan-boot.service"
@@ -120,6 +121,7 @@ else
     echo "Instalasi selesai!"
 fi
 echo "- Program terpasang di: ${OPT_DIR}/"
+echo "- Ikon aplikasi: ${OPT_DIR}/assets/asus-rog.png"
 echo "- Symlink CLI/GUI: /usr/local/bin/asus-fan-ctl, /usr/local/bin/rog-fan-switcher"
 echo "- Shortcut menu (systemwide): ${DESKTOP_LINK}"
 echo "- Service: asus-fan-boot (boot), asus-fan-wake (wake), asus-fan-watch (power-mode & drift)"

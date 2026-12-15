@@ -34,9 +34,9 @@ Skrip `./install.sh` bersifat **state-aware** (mendeteksi apakah aplikasi belum 
 - **Update dari instalasi v2 yang sudah ada:** menghentikan sementara `asus-fan-watch.service`, mengganti file program di `/opt/asus-fan-ctl/`, mempertahankan state profil & mode di `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json`), lalu me-restart service secara otomatis.
 - **Upgrade dari v1 lama:** membersihkan berkas/unit v1 lama, mengarsipkan berkas `.env` lama ke `/var/lib/asus-fan-ctl/legacy-v1-backup/`, lalu setelah selesai cukup jalankan **Setup** sekali lagi (`rog-fan-switcher` atau `sudo asus-fan-ctl setup`).
 
-### Shortcut Menu Aplikasi (Systemwide)
+### Shortcut Menu Aplikasi (Systemwide) & Ikon Custom
 
-Setelah `./install.sh`, shortcut **ROG Fan Curve Switcher** terpasang secara systemwide di `/usr/share/applications/rog-fan-switcher.desktop` dan langsung muncul di Application Launcher / KRunner (kata kunci: `ROG Fan Curve Switcher`, `asus`, `fan`, `kipas`).
+Setelah `./install.sh`, shortcut **ROG Fan Curve Switcher** terpasang secara systemwide di `/usr/share/applications/rog-fan-switcher.desktop` menggunakan ikon PNG ringan 128×128 (`assets/asus-rog.png`) yang dipasang di `/opt/asus-fan-ctl/assets/asus-rog.png` untuk menu desktop maupun ikon jendela GUI, dan langsung muncul di Application Launcher / KRunner (kata kunci: `ROG Fan Curve Switcher`, `asus`, `fan`, `kipas`).
 
 ### Uninstall (`./uninstall.sh`)
 

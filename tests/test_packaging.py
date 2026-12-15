@@ -1,6 +1,7 @@
 import configparser
 import os
 import re
+import struct
 import subprocess
 import unittest
 from pathlib import Path
@@ -87,8 +88,25 @@ class TestPackaging(unittest.TestCase):
         self.assertEqual(entry["Type"], "Application")
         self.assertEqual(entry["Name"], "ROG Fan Curve Switcher")
         self.assertEqual(entry["Exec"], "/usr/local/bin/rog-fan-switcher")
+        self.assertEqual(entry["Icon"], "/opt/asus-fan-ctl/assets/asus-rog.png")
         self.assertEqual(entry["StartupNotify"], "true")
         self.assertIn("kipas", entry["Keywords"])
+
+    def test_custom_icon_asset_and_installer(self) -> None:
+        icon_path = ROOT / "assets" / "asus-rog.png"
+        self.assertTrue(icon_path.is_file(), "assets/asus-rog.png missing")
+        raw = icon_path.read_bytes()
+        self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"), "Not a valid PNG")
+        width, height = struct.unpack(">II", raw[16:24])
+        self.assertEqual((width, height), (128, 128))
+        self.assertLess(len(raw), 100 * 1024)
+
+        install_text = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn('"$OPT_DIR/assets"', install_text)
+        self.assertIn(
+            'install -m 0644 "${SCRIPT_DIR}/assets/asus-rog.png" "$OPT_DIR/assets/asus-rog.png"',
+            install_text,
+        )
 
     def test_install_sh_is_update_aware_and_installs_systemwide_shortcut(self) -> None:
         install_text = (ROOT / "install.sh").read_text(encoding="utf-8")

@@ -7,6 +7,7 @@ import os
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from typing import Callable, Sequence
 
 from PySide6.QtCore import Qt
@@ -32,6 +33,18 @@ from PySide6.QtWidgets import (
 from .power_mode import display_power_mode_label, resolve_target_profile
 
 DEFAULT_CTL_BIN = "/usr/local/bin/asus-fan-ctl"
+INSTALLED_ICON_PATH = Path("/opt/asus-fan-ctl/assets/asus-rog.png")
+
+
+def _load_app_icon() -> QIcon:
+    """Load bundled 128x128 ROG PNG icon from repo/opt, falling back to system theme."""
+    local_icon = Path(__file__).resolve().parent.parent / "assets" / "asus-rog.png"
+    for candidate in (local_icon, INSTALLED_ICON_PATH):
+        if candidate.is_file():
+            icon = QIcon(str(candidate))
+            if not icon.isNull():
+                return icon
+    return QIcon.fromTheme("sensors-fan-symbolic")
 
 
 def default_cmd_runner(args: Sequence[str], use_sudo: bool = False) -> tuple[int, str, str]:
@@ -83,7 +96,7 @@ class FanSwitcherWindow(QWidget):
         self._status_data: dict = {}
 
         self.setWindowTitle("ASUS Fan Curve Switcher")
-        self.setWindowIcon(QIcon.fromTheme("sensors-fan-symbolic"))
+        self.setWindowIcon(_load_app_icon())
         self.setFixedWidth(500)
 
         self._build_menu()
@@ -349,6 +362,7 @@ class FanSwitcherWindow(QWidget):
 
 def main() -> int:
     app = QApplication(sys.argv)
+    app.setWindowIcon(_load_app_icon())
     win = FanSwitcherWindow()
     win.show()
     return app.exec()

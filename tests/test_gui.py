@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from asus_fan.cli import main as cli_main
-from asus_fan.gui import FanSwitcherWindow
+from asus_fan.gui import FanSwitcherWindow, _load_app_icon
 from tests.test_controller_cli import make_fake_sysfs
 
 
@@ -131,6 +131,13 @@ class TestGui(unittest.TestCase):
         self.assertTrue(win_yes.rb_factory.isHidden())
         self.assertFalse(win_yes.action_reset.isEnabled())
         win_yes.close()
+
+    def test_window_loads_custom_icon(self) -> None:
+        icon = _load_app_icon()
+        self.assertFalse(icon.isNull())
+        win = FanSwitcherWindow(cmd_runner=self.runner, confirm_fn=lambda *_: True)
+        self.assertFalse(win.windowIcon().isNull())
+        win.close()
 
 
 if __name__ == "__main__":
