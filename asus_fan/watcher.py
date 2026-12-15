@@ -57,10 +57,10 @@ class FanWatcher:
     ) -> tuple[str, bool]:
         """Check for system power mode change or pwm*_enable drift and sync if needed."""
         cur_mode, _ = self.controller.power_mode_reader()
-        if not self.controller.state_store.is_initialized():
-            return cur_mode, False
-
-        cfg = self.controller.state_store.load_config()
+        with self.controller.state_store.locked():
+            if not self.controller.state_store.is_initialized():
+                return cur_mode, False
+            cfg = self.controller.state_store.load_config()
         target = resolve_target_profile(cfg["mode"], cur_mode)
         expected_enable = 2 if target == "factory" else 1
 
