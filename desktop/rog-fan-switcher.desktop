@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ROG Fan Curve Switcher
+Comment=Atur profil kipas Factory Default, Auto Power Mode, Quiet, Balanced, atau Performance
+Exec=/usr/local/bin/rog-fan-switcher
+Icon=sensors-fan-symbolic
+Terminal=false
+Categories=System;Settings;
