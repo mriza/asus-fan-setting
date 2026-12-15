@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.100x/
+.pytest_cache/
+.agents/vendor/
+*.egg-info/

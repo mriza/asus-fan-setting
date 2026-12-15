@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": ".agents/vendor/superpowers/skills"
+    },
+    {
+      "path": ".agents/vendor/100x-engineer-skill/skills"
+    }
+  ]
+}
