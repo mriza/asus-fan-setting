@@ -1,7 +1,27 @@
+# Python bytecode and build artifacts
 __pycache__/
 *.py[cod]
 *$py.class
-.100x/
-.pytest_cache/
-.agents/vendor/
 *.egg-info/
+build/
+dist/
+
+# Virtual environments & caches
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local verification scratch & vendored skills
+.100x/
+.agents/vendor/
+
+# Editors & OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

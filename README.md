@@ -1,6 +1,6 @@
 # asus-fan-setting
 
-CPU & GPU custom fan curve controller for **ASUS ROG Zephyrus G14 Gen 1 (`GA401IV`, AMD Ryzen 9 4900HS)** on Linux (`asus-nb-wmi` / `asus_custom_fan_curve`), redesigned with the `obra/superpowers` workflow and `100x-engineer-skill` property verification.
+Dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utility for **ASUS ROG Zephyrus G14 Gen 1 (`GA401IV`, AMD Ryzen 9 4900HS)** on Linux (`asus-nb-wmi` / `asus_custom_fan_curve`), built with a PySide6 desktop GUI, systemd persistence, and `100x` formal property verification.
 
 ## Key Features
 
@@ -23,6 +23,19 @@ CPU & GPU custom fan curve controller for **ASUS ROG Zephyrus G14 Gen 1 (`GA401I
    - `asus-fan-boot.service` (reapplies on boot/reboot)
    - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate)
    - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & `pwm*_enable` drift with a `0.5s` debounce)
+
+## Fan Curve Reference (GA401IV Baseline)
+
+| Point | `Quiet` (Temp → CPU / GPU) | `Balanced` (Temp → CPU / GPU) | `Performance` (Temp → CPU / GPU) |
+|---|---|---|---|
+| 1 | 30°C → 0% / 0% | 30°C → 20% / 20% | 30°C → 30% / 30% |
+| 2 | 45°C → 12% / 12% | 45°C → 28% / 28% | 45°C → 42% / 42% |
+| 3 | 55°C → 22% / 22% | 52°C → 38% / 38% | 52°C → 55% / 58% |
+| 4 | 62°C → 32% / 34% | 58°C → 50% / 52% | 58°C → 68% / 70% |
+| 5 | 70°C → 45% / 48% | 64°C → 65% / 68% | 65°C → 80% / 82% |
+| 6 | 78°C → 60% / 62% | 70°C → 78% / 80% | 72°C → 90% / 92% |
+| 7 | 85°C → 75% / 78% | 78°C → 90% / 92% | 78°C → 96% / 98% |
+| 8 | 92°C → 90% / 90% | 85°C → 100% / 100% | 82°C → 100% / 100% |
 
 ## Installation, Updates, Menu Shortcut, & Uninstall
 
@@ -77,3 +90,11 @@ python3 verify/check_properties.py
 # Mutation testing (injects single defects into isolated copies & updates verify/ledger.tsv)
 python3 verify/mutate.py
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture invariants, verification requirements, and pull request guidelines.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
