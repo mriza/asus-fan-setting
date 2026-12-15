@@ -1,0 +1,10 @@
+# command: python3 verify/check_properties.py --property strict-preconditions
+# mutation: setup-silent-noop-when-initialized (asus_fan/controller.py)
+# output_sha256: 36c967d22b66056e
+
+FAIL [strict-preconditions] (27 issues):
+  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory')
+  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='balanced', hwmon_enable=2, applied_profile='factory')
+  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='performance', hwmon_enable=2, applied_profile='factory')
+  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='auto', system_power_mode='quiet', hwmon_enable=1, applied_profile='quiet')
+  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='quiet', system_power_mode='quiet', hwmon_enable=1, applied_profile='quiet')

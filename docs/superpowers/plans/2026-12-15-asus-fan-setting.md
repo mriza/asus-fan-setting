@@ -33,12 +33,12 @@
 ## Task Checklist
 
 - [x] **Task 0:** Git init, simpan spec & plan, bersihkan file lama, kerangka `asus_fan/__init__.py`
-- [ ] **Task 1:** `asus_fan/hwmon.py` + `tests/test_hwmon.py`
-- [ ] **Task 2:** `asus_fan/curves.py` + `tests/test_curves.py`
-- [ ] **Task 3:** `asus_fan/power_mode.py` + `tests/test_power_mode.py`
-- [ ] **Task 4:** `asus_fan/state.py` + `tests/test_state.py`
-- [ ] **Task 5:** `asus_fan/controller.py` + `asus_fan/cli.py` + `bin/asus-fan-ctl` + `tests/test_controller_cli.py`
-- [ ] **Task 6:** `asus_fan/watcher.py` + `tests/test_watcher.py`
-- [ ] **Task 7:** `asus_fan/gui.py` + `bin/rog-fan-switcher` + `desktop/rog-fan-switcher.desktop` + `tests/test_gui.py`
-- [ ] **Task 8:** `systemd/*.service` + `install.sh` + `uninstall.sh` + `tests/test_packaging.py`
-- [ ] **Task 9:** `verify/check_properties.py` + `verify/mutate.py` + `verify/red/` + `verify/ledger.tsv` + `README.md` + final review
+- [x] **Task 1:** `asus_fan/hwmon.py` + `tests/test_hwmon.py`
+- [x] **Task 2:** `asus_fan/curves.py` + `tests/test_curves.py`
+- [x] **Task 3:** `asus_fan/power_mode.py` + `tests/test_power_mode.py`
+- [x] **Task 4:** `asus_fan/state.py` + `tests/test_state.py`
+- [x] **Task 5:** `asus_fan/controller.py` + `asus_fan/cli.py` + `bin/asus-fan-ctl` + `tests/test_controller_cli.py`
+- [x] **Task 6:** `asus_fan/watcher.py` + `tests/test_watcher.py`
+- [x] **Task 7:** `asus_fan/gui.py` + `bin/rog-fan-switcher` + `desktop/rog-fan-switcher.desktop` + `tests/test_gui.py`
+- [x] **Task 8:** `systemd/*.service` + `install.sh` + `uninstall.sh` + `tests/test_packaging.py`
+- [x] **Task 9:** `verify/check_properties.py` + `verify/mutate.py` + `verify/red/` + `verify/ledger.tsv` + `README.md` + final review

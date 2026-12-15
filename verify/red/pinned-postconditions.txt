@@ -1,0 +1,10 @@
+# command: python3 verify/check_properties.py --property pinned-postconditions
+# mutation: set-mode-forgets-save-config (asus_fan/controller.py)
+# output_sha256: d8e8a5c254eac1f4
+
+FAIL [pinned-postconditions] (48 issues):
+  - set_mode(auto) postcondition failed: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') -> ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=1, applied_profile='quiet')
+  - set_mode(quiet) postcondition failed: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') -> ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=1, applied_profile='quiet')
+  - set_mode(balanced) postcondition failed: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') -> ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=1, applied_profile='balanced')
+  - set_mode(performance) postcondition failed: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory') -> ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=1, applied_profile='performance')
+  - set_mode(auto) postcondition failed: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='balanced', hwmon_enable=2, applied_profile='factory') -> ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='balanced', hwmon_enable=1, applied_profile='balanced')
