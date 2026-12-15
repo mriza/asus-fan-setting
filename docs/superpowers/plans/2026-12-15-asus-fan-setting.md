@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Membangun ulang aplikasi pengatur kurva kipas ASUS ROG Zephyrus G14 Gen 1 (`asus_custom_fan_curve`) dengan 4 set kurva (`Factory Default`, `Quiet`, `Balanced`, `Performance`), 5 mode pengguna (`factory`, `auto`, `quiet`, `balanced`, `performance`), persistensi boot/wake/perubahan Power Mode, CLI + GUI PySide6, serta verifikasi TDD dan properti formal `100x`.
+**Goal:** Rebuild the ASUS ROG Zephyrus G14 Gen 1 (`asus_custom_fan_curve`) fan curve manager with 4 curve sets (`Factory Default`, `Quiet`, `Balanced`, `Performance`), 5 user modes (`factory`, `auto`, `quiet`, `balanced`, `performance`), boot/wake/Power-Mode persistence, CLI + PySide6 GUI, TDD unit tests, and `100x` formal property verification.
 
-**Architecture:** Paket Python 3 murni (`asus_fan/`) tanpa dependensi eksternal tambahan, penyimpanan state JSON atomik di bawah `flock`, antarmuka CLI + PySide6 GUI, 3 unit systemd (`boot`, `wake`, `watch`), serta *explicit-state BFS checker* + *mutation runner* di `verify/`.
+**Architecture:** Pure Python 3 package (`asus_fan/`) with zero external dependencies beyond PySide6, atomic JSON state storage under `flock`, CLI + PySide6 GUI, 3 systemd units (`boot`, `wake`, `watch`), and an explicit-state BFS checker + mutation runner under `verify/`.
 
 **Tech Stack:** Python 3.15 (stdlib + `unittest`), PySide6 6.12, systemd, `gdbus`, `bash` (installer/uninstaller), Git.
 
@@ -12,27 +12,27 @@
 
 ## Global Constraints
 
-- **Strictly read-only toward system Power Mode:** tidak pernah memodifikasi `platform_profile`, `tuned-adm`, atau KDE Power Management.
-- **State JSON tervalidasi:** tidak ada `source *.env`; seluruh penulisan state atomik (`temp → fsync → os.replace`) di bawah `flock`.
-- **Deteksi `hwmon` dinamis:** tidak pernah meng-hardcode `hwmonN`; wajib cocok `name == "asus_custom_fan_curve"` + 8 titik `pwm1`/`pwm2`, mendukung skala suhu `1` (°C) maupun `1000` (m°C).
-- **Urutan tulis `hwmon`:** tulis seluruh 16 file titik per channel sebelum menulis `pwm*_enable` (`1` untuk kustom, `2` untuk `factory`).
-- **Pemetaan KDE Power Save:** `Power Save` / `power-saver` / `powersave` / `low-power` / `quiet` → `"quiet"`.
-- **Backup pabrik immutable:** `factory_default.json` tidak pernah dihapus pada operasi normal (`setup`, `set-mode`, `sync`, `watch`, `reset`).
-- **Zero extra dependencies:** semua test dan property checker berjalan dengan Python 3 stdlib + PySide6 yang sudah terpasang.
+- **Strictly read-only toward system Power Mode:** never modify `platform_profile`, `tuned-adm`, or KDE Power Management.
+- **Validated JSON state:** no shell `source *.env`; all state writes are atomic (`temp → fsync → os.replace`) under `flock`.
+- **Dynamic `hwmon` detection:** never hardcode `hwmonN`; require `name == "asus_custom_fan_curve"` + 8 `pwm1`/`pwm2` points, supporting both `1` (°C) and `1000` (m°C) scales.
+- **Sysfs write order:** write all 16 point files per channel before writing `pwm*_enable` (`1` for custom, `2` for `factory`).
+- **KDE Power Save mapping:** `Power Save` / `power-saver` / `powersave` / `low-power` / `quiet` → `"quiet"`.
+- **Immutable factory backup:** `factory_default.json` is never removed by normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`).
+- **Zero extra dependencies:** all tests and property checkers run with Python 3 stdlib + installed PySide6.
 
 ## Review Focus
 
-1. **Kegagalan tulis `hwmon` di tengah `set-mode` (`OSError`/`EINVAL`):** `config.json` tidak boleh berubah jika penulisan `hwmon` gagal (`tests/test_controller_cli.py::test_set_mode_does_not_mutate_config_on_hwmon_error`).
-2. **Perbedaan satuan suhu (°C vs m°C) & direktori `hwmon` pengecoh (`name=asus` / tidak terbaca):** deteksi wajib melewati `hwmon` non-kurva dan melakukan *round-trip* tepat untuk skala `1` dan `1000` (`tests/test_hwmon.py::test_discover_skips_asus_rpm_and_unreadable`, `test_celsius_and_millidegree_roundtrip`).
-3. **Variasi nama Power Mode KDE/`tuned-adm` & larangan modifikasi Power Mode sistem:** semua alias `Power Save` harus terpetakan ke `quiet`, nilai tak dikenal *fallback* aman ke `balanced`, dan nol operasi tulis ke sumber Power Mode (`tests/test_power_mode.py::test_normalize_all_kde_and_tuned_variants`, `test_power_mode_strictly_read_only`).
-4. **Balapan eksekusi bersamaan (boot + wake + watcher + GUI `set-mode`):** seluruh mutasi diserialisasi oleh `flock` dan rentetan sinyal D-Bus di-*debounce* menjadi satu `sync` (`tests/test_state.py::test_state_lock_serializes_concurrent_writes`, `tests/test_watcher.py::test_watcher_debounces_burst_events`).
-5. **Setup pertama pada sistem "kotor" (`pwm*_enable == 1`):** `setup` mereset buffer kernel via `pwm*_enable = 3` sebelum menyalin pabrik dan gagal aman jika kernel menolak `3` (`tests/test_controller_cli.py::test_setup_resets_dirty_custom_curve_via_enable_3`, `test_setup_fails_cleanly_if_enable_3_rejected`).
+1. **Mid-`set-mode` `hwmon` write failure (`OSError`/`EINVAL`):** `config.json` must remain unchanged if writing to `hwmon` fails (`tests/test_controller_cli.py::test_set_mode_does_not_mutate_config_on_hwmon_error`).
+2. **Temperature unit differences (°C vs m°C) & decoy `hwmon` dirs (`name=asus` / unreadable):** discovery must skip non-curve devices and round-trip both scales accurately (`tests/test_hwmon.py::test_discover_skips_asus_rpm_and_unreadable`, `test_celsius_and_millidegree_roundtrip`).
+3. **KDE/`tuned-adm` Power Mode variants & read-only guarantee:** all `Power Save` aliases map to `quiet`, unknown values fall back safely to `balanced`, and zero writes target Power Mode sources (`tests/test_power_mode.py::test_normalize_all_kde_and_tuned_variants`, `test_power_mode_strictly_read_only`).
+4. **Concurrent execution races (boot + wake + watcher + GUI `set-mode`):** mutations are serialized by `flock` and D-Bus event bursts coalesce into one `sync` (`tests/test_state.py::test_state_lock_serializes_concurrent_writes`, `tests/test_watcher.py::test_watcher_debounces_burst_events`).
+5. **Initial setup on a dirty system (`pwm*_enable == 1`):** `setup` resets kernel buffers via `pwm*_enable = 3` before capturing factory curves and fails cleanly if `3` is rejected (`tests/test_controller_cli.py::test_setup_resets_dirty_custom_curve_via_enable_3`, `test_setup_fails_cleanly_if_enable_3_rejected`).
 
 ---
 
 ## Task Checklist
 
-- [x] **Task 0:** Git init, simpan spec & plan, bersihkan file lama, kerangka `asus_fan/__init__.py`
+- [x] **Task 0:** Git init, save spec & plan, clean old v1 files, skeleton `asus_fan/__init__.py`
 - [x] **Task 1:** `asus_fan/hwmon.py` + `tests/test_hwmon.py`
 - [x] **Task 2:** `asus_fan/curves.py` + `tests/test_curves.py`
 - [x] **Task 3:** `asus_fan/power_mode.py` + `tests/test_power_mode.py`

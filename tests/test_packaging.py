@@ -90,7 +90,7 @@ class TestPackaging(unittest.TestCase):
         self.assertEqual(entry["Exec"], "/usr/local/bin/rog-fan-switcher")
         self.assertEqual(entry["Icon"], "/opt/asus-fan-ctl/assets/asus-rog.png")
         self.assertEqual(entry["StartupNotify"], "true")
-        self.assertIn("kipas", entry["Keywords"])
+        self.assertIn("cooling", entry["Keywords"])
 
     def test_custom_icon_asset_and_installer(self) -> None:
         icon_path = ROOT / "assets" / "asus-rog.png"

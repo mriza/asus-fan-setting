@@ -87,14 +87,14 @@ def _is_strict_int(value: object) -> bool:
 def pct_to_pwm(pct: int) -> int:
     """Convert an integer fan speed percentage (0..100) to PWM (0..255)."""
     if not _is_strict_int(pct) or pct < 0 or pct > 100:
-        raise InvalidCurveError(f"Persentase kipas tidak valid: {pct!r} (harus int 0..100)")
+        raise InvalidCurveError(f"Invalid fan speed percentage: {pct!r} (must be int 0..100)")
     return (pct * 255 + 50) // 100
 
 
 def pwm_to_pct(pwm: int) -> int:
     """Convert an integer PWM value (0..255) to rounded percentage (0..100)."""
     if not _is_strict_int(pwm) or pwm < 0 or pwm > 255:
-        raise InvalidCurveError(f"Nilai PWM tidak valid: {pwm!r} (harus int 0..255)")
+        raise InvalidCurveError(f"Invalid PWM value: {pwm!r} (must be int 0..255)")
     return (pwm * 100 + 127) // 255
 
 
@@ -102,7 +102,7 @@ def validate_curve(points: Sequence[Sequence[int]]) -> list[tuple[int, int]]:
     """Validate an 8-point monotonic curve [(temp_c, pwm), ...] within hardware bounds."""
     if not isinstance(points, (list, tuple)) or len(points) != POINT_COUNT:
         raise InvalidCurveError(
-            f"Kurva harus memiliki tepat {POINT_COUNT} titik, mendapat {len(points) if hasattr(points, '__len__') else 'invalid'}"
+            f"Curve must contain exactly {POINT_COUNT} points, got {len(points) if hasattr(points, '__len__') else 'invalid'}"
         )
 
     normalized: list[tuple[int, int]] = []
@@ -110,19 +110,19 @@ def validate_curve(points: Sequence[Sequence[int]]) -> list[tuple[int, int]]:
     prev_p = -1
     for idx, pair in enumerate(points):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-            raise InvalidCurveError(f"Titik #{idx + 1} harus pasangan [suhu, pwm]")
+            raise InvalidCurveError(f"Point #{idx + 1} must be a [temp, pwm] pair")
         t, p = pair[0], pair[1]
         if not _is_strict_int(t) or t < 0 or t > 105:
-            raise InvalidCurveError(f"Suhu titik #{idx + 1} tidak valid: {t!r} (0..105)")
+            raise InvalidCurveError(f"Invalid temperature at point #{idx + 1}: {t!r} (0..105)")
         if not _is_strict_int(p) or p < 0 or p > 255:
-            raise InvalidCurveError(f"PWM titik #{idx + 1} tidak valid: {p!r} (0..255)")
+            raise InvalidCurveError(f"Invalid PWM at point #{idx + 1}: {p!r} (0..255)")
         if t < prev_t:
             raise InvalidCurveError(
-                f"Suhu tidak monotonik pada titik #{idx + 1}: {t} < {prev_t}"
+                f"Non-monotonic temperature at point #{idx + 1}: {t} < {prev_t}"
             )
         if p < prev_p:
             raise InvalidCurveError(
-                f"PWM tidak monotonik pada titik #{idx + 1}: {p} < {prev_p}"
+                f"Non-monotonic PWM at point #{idx + 1}: {p} < {prev_p}"
             )
         prev_t, prev_p = t, p
         normalized.append((t, p))
@@ -170,7 +170,7 @@ def generate_custom_profiles(
     validated_factory: dict[str, list[tuple[int, int]]] = {}
     for ch in CHANNELS:
         if ch not in factory_curves:
-            raise InvalidCurveError(f"Kurva pabrik untuk {ch} tidak ditemukan")
+            raise InvalidCurveError(f"Missing factory curve for {ch}")
         validated_factory[ch] = validate_curve(factory_curves[ch])
 
     quiet: dict[str, list[tuple[int, int]]] = {}

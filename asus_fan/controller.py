@@ -75,7 +75,7 @@ class FanController:
         with self.state_store.locked():
             if self.state_store.is_initialized():
                 raise AlreadyInitializedError(
-                    "Profil kipas sudah di-setup. Jalankan 'reset' terlebih dahulu jika ingin setup ulang."
+                    "Fan profiles are already initialized. Run 'reset' first to set up again."
                 )
 
             device = self.hwmon_discoverer()
@@ -123,13 +123,13 @@ class FanController:
         """Persist user mode and immediately apply resolved profile to hwmon."""
         if mode not in USER_MODES:
             raise InvalidModeError(
-                f"Mode tidak valid: {mode!r}. Pilih salah satu dari {USER_MODES}"
+                f"Invalid mode: {mode!r}. Choose one of {USER_MODES}"
             )
 
         with self.state_store.locked():
             if not self.state_store.is_initialized():
                 raise NotInitializedError(
-                    "Aplikasi belum di-setup. Jalankan 'setup' terlebih dahulu."
+                    "Application is not initialized yet. Run 'setup' first."
                 )
 
             device = self.hwmon_discoverer()
@@ -263,7 +263,7 @@ class FanController:
         with self.state_store.locked():
             if not self.state_store.is_initialized():
                 raise NotInitializedError(
-                    "Aplikasi belum di-setup; tidak ada profil custom untuk direset."
+                    "Application is not initialized yet; no custom profiles to reset."
                 )
 
             device = self.hwmon_discoverer()

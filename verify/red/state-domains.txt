@@ -1,19 +1,19 @@
 # command: python3 verify/check_properties.py --property state-domains
 # mutation: factory-writes-enable-3 (asus_fan/controller.py)
-# output_sha256: 0337fb6ff7ba2fbc
+# output_sha256: d576da62436ebfc4
 
 Traceback (most recent call last):
-  File "/tmp/tmpumy0dxzl/repo/verify/check_properties.py", line 525, in <module>
+  File "/tmp/tmpgcen9r4t/repo/verify/check_properties.py", line 525, in <module>
     raise SystemExit(main())
                      ~~~~^^
-  File "/tmp/tmpumy0dxzl/repo/verify/check_properties.py", line 521, in main
+  File "/tmp/tmpgcen9r4t/repo/verify/check_properties.py", line 521, in main
     return run_verification(args.property)
-  File "/tmp/tmpumy0dxzl/repo/verify/check_properties.py", line 300, in run_verification
+  File "/tmp/tmpgcen9r4t/repo/verify/check_properties.py", line 300, in run_verification
     res = ctl.setup()
-  File "/tmp/tmpumy0dxzl/repo/asus_fan/controller.py", line 106, in setup
+  File "/tmp/tmpgcen9r4t/repo/asus_fan/controller.py", line 106, in setup
     self._apply_profile_to_device(device, "factory", factory_data)
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/tmp/tmpumy0dxzl/repo/asus_fan/controller.py", line 65, in _apply_profile_to_device
+  File "/tmp/tmpgcen9r4t/repo/asus_fan/controller.py", line 65, in _apply_profile_to_device
     write_channel_curve(
     ~~~~~~~~~~~~~~~~~~~^
         device,
@@ -23,6 +23,6 @@ Traceback (most recent call last):
         ^^^^^^^^^^^^^^^^^^^^^
     )
     ^
-  File "/tmp/tmpumy0dxzl/repo/asus_fan/hwmon.py", line 205, in write_channel_curve
-    raise ValueError(f"Nilai enable tidak valid: {enable!r} (harus 1 atau 2)")
-ValueError: Nilai enable tidak valid: 3 (harus 1 atau 2)
+  File "/tmp/tmpgcen9r4t/repo/asus_fan/hwmon.py", line 205, in write_channel_curve
+    raise ValueError(f"Invalid enable value: {enable!r} (must be 1 or 2)")
+ValueError: Invalid enable value: 3 (must be 1 or 2)

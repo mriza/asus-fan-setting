@@ -140,7 +140,7 @@ class FanWatcher:
         try:
             self.controller.sync()
         except (AsusFanError, OSError) as exc:
-            print(f"WARN: sync awal watcher gagal: {exc}", file=sys.stderr)
+            print(f"WARN: initial watcher sync failed: {exc}", file=sys.stderr)
 
         last_mode, _ = self.controller.power_mode_reader()
         wakeup = threading.Event()
@@ -201,7 +201,7 @@ class FanWatcher:
                 try:
                     last_mode, _ = self.check_and_sync_if_needed(last_mode)
                 except (AsusFanError, OSError) as exc:
-                    print(f"WARN: watcher sync gagal: {exc}", file=sys.stderr)
+                    print(f"WARN: watcher sync failed: {exc}", file=sys.stderr)
         finally:
             stop.set()
             for proc in list(proc_holder):

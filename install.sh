@@ -7,13 +7,13 @@ STATE_DIR="/var/lib/asus-fan-ctl"
 DESKTOP_LINK="/usr/share/applications/rog-fan-switcher.desktop"
 
 if [[ $EUID -ne 0 ]]; then
-    echo "Menjalankan ulang dengan sudo..."
+    echo "Re-running with sudo..."
     exec sudo TARGET_USER="$USER" bash "$0" "$@"
 fi
 
 TARGET_USER="${TARGET_USER:-${SUDO_USER:-}}"
 if [[ -z "$TARGET_USER" || "$TARGET_USER" == "root" ]]; then
-    echo "Error: Tidak dapat mendeteksi user desktop non-root. Jalankan sebagai user biasa (tanpa su -)." >&2
+    echo "Error: Unable to detect a non-root desktop user. Run as a regular user (without su -)." >&2
     exit 1
 fi
 
@@ -29,24 +29,24 @@ fi
 if [[ $IS_UPDATE -eq 1 && $IS_V1_UPGRADE -eq 1 ]]; then
     echo "==> Mode: UPDATE (upgrade v1 -> v2)"
 elif [[ $IS_UPDATE -eq 1 ]]; then
-    echo "==> Mode: UPDATE (memperbarui instalasi v2 yang sudah ada)"
+    echo "==> Mode: UPDATE (updating existing v2 installation)"
 else
-    echo "==> Mode: INSTALASI BARU"
+    echo "==> Mode: FRESH INSTALL"
 fi
 
-echo "==> 1. Memeriksa dependensi Python PySide6..."
+echo "==> 1. Checking PySide6 Python dependency..."
 if ! python3 -c "import PySide6" &>/dev/null; then
-    echo "Menginstal python3-pyside6 via dnf..."
+    echo "Installing python3-pyside6 via dnf..."
     dnf install -y python3-pyside6
 fi
 
 if [[ $IS_UPDATE -eq 1 ]]; then
-    echo "==> 2a. Menghentikan sementara watcher aktif sebelum update..."
+    echo "==> 2a. Stopping active watcher service before updating..."
     systemctl stop asus-fan-watch.service &>/dev/null || true
     systemctl stop asus-fan-watcher.service &>/dev/null || true
 fi
 
-echo "==> 2. Memasang/memperbarui paket dan skrip ke ${OPT_DIR}/..."
+echo "==> 2. Installing/updating package and scripts in ${OPT_DIR}/..."
 mkdir -p "$OPT_DIR/asus_fan" "$OPT_DIR/assets" "$OPT_DIR/bin" "$OPT_DIR/systemd" "$OPT_DIR/desktop"
 rm -rf "$OPT_DIR/asus_fan/"*
 rm -f "$OPT_DIR/asus-fan-ctl" \
@@ -63,19 +63,19 @@ install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-wake.service" "$OPT_DIR/systemd/
 install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-watch.service" "$OPT_DIR/systemd/asus-fan-watch.service"
 install -m 0644 "${SCRIPT_DIR}/desktop/rog-fan-switcher.desktop" "$OPT_DIR/desktop/rog-fan-switcher.desktop"
 
-echo "==> 3. Membuat symlink eksekutabel ke /usr/local/bin/..."
+echo "==> 3. Creating executable symlinks in /usr/local/bin/..."
 rm -f /usr/local/bin/asus-fan-service /usr/local/bin/asus-fan-watcher
 ln -sf "$OPT_DIR/bin/asus-fan-ctl" /usr/local/bin/asus-fan-ctl
 ln -sf "$OPT_DIR/bin/rog-fan-switcher" /usr/local/bin/rog-fan-switcher
 
-echo "==> 4. Mengonfigurasi izin sudoers untuk user '${TARGET_USER}'..."
+echo "==> 4. Configuring sudoers permissions for user '${TARGET_USER}'..."
 cat << EOF > /etc/sudoers.d/asus-fan-ctl
 ${TARGET_USER} ALL=(root) NOPASSWD: /usr/local/bin/asus-fan-ctl
 EOF
 chmod 0440 /etc/sudoers.d/asus-fan-ctl
 visudo -cf /etc/sudoers.d/asus-fan-ctl
 
-echo "==> 5. Memasang shortcut menu aplikasi (systemwide)..."
+echo "==> 5. Installing systemwide application menu shortcut..."
 rm -f /usr/local/share/applications/rog-fan-switcher.desktop
 mkdir -p /usr/share/applications
 ln -sf "$OPT_DIR/desktop/rog-fan-switcher.desktop" /usr/share/applications/rog-fan-switcher.desktop
@@ -83,7 +83,7 @@ desktop-file-validate "$DESKTOP_LINK" &>/dev/null || true
 update-desktop-database /usr/share/applications &>/dev/null || true
 update-desktop-database /usr/local/share/applications &>/dev/null || true
 
-echo "==> 6. Menangani state konfigurasi (${STATE_DIR}/)..."
+echo "==> 6. Handling configuration state (${STATE_DIR}/)..."
 NEED_SETUP_NOTICE=0
 if [[ $IS_V1_UPGRADE -eq 1 ]]; then
     mkdir -p "$STATE_DIR/legacy-v1-backup"
@@ -93,12 +93,12 @@ if [[ $IS_V1_UPGRADE -eq 1 ]]; then
         fi
     done
     NEED_SETUP_NOTICE=1
-    echo "    - Berkas state v1 lama diarsipkan ke ${STATE_DIR}/legacy-v1-backup/"
+    echo "    - Legacy v1 state files archived to ${STATE_DIR}/legacy-v1-backup/"
 elif [[ -f "$STATE_DIR/config.json" && -f "$STATE_DIR/profiles.json" ]]; then
-    echo "    - State v2 yang sudah ada dipertahankan (profil & mode tetap aman)."
+    echo "    - Existing v2 state preserved (profiles and active mode kept intact)."
 fi
 
-echo "==> 7. Memasang/memperbarui service systemd (symlink dari ${OPT_DIR}/systemd/)..."
+echo "==> 7. Installing/updating systemd units (symlinked from ${OPT_DIR}/systemd/)..."
 for old_unit in asus-fan-service.service asus-fan-watcher.service asus-fan-ctl.service; do
     systemctl disable --now "$old_unit" &>/dev/null || true
     rm -f "/etc/systemd/system/${old_unit}"
@@ -116,16 +116,16 @@ systemctl restart asus-fan-watch.service
 
 echo ""
 if [[ $IS_UPDATE -eq 1 ]]; then
-    echo "Update selesai!"
+    echo "Update complete!"
 else
-    echo "Instalasi selesai!"
+    echo "Installation complete!"
 fi
-echo "- Program terpasang di: ${OPT_DIR}/"
-echo "- Ikon aplikasi: ${OPT_DIR}/assets/asus-rog.png"
-echo "- Symlink CLI/GUI: /usr/local/bin/asus-fan-ctl, /usr/local/bin/rog-fan-switcher"
-echo "- Shortcut menu (systemwide): ${DESKTOP_LINK}"
-echo "- Service: asus-fan-boot (boot), asus-fan-wake (wake), asus-fan-watch (power-mode & drift)"
+echo "- Program installed in: ${OPT_DIR}/"
+echo "- Application icon: ${OPT_DIR}/assets/asus-rog.png"
+echo "- CLI/GUI symlinks: /usr/local/bin/asus-fan-ctl, /usr/local/bin/rog-fan-switcher"
+echo "- Menu shortcut (systemwide): ${DESKTOP_LINK}"
+echo "- Services: asus-fan-boot (boot), asus-fan-wake (wake), asus-fan-watch (power-mode & drift)"
 if [[ $NEED_SETUP_NOTICE -eq 1 ]]; then
-    echo "- Catatan upgrade v1->v2: Jalankan Setup sekali melalui GUI 'ROG Fan Curve Switcher' atau 'sudo asus-fan-ctl setup'."
+    echo "- Upgrade note (v1 -> v2): Run Setup once via the 'ROG Fan Curve Switcher' GUI or 'sudo asus-fan-ctl setup'."
 fi
-echo "- Status saat ini: $(/usr/local/bin/asus-fan-ctl status 2>/dev/null || echo 'hwmon tidak tersedia pada mesin ini')"
+echo "- Current status: $(/usr/local/bin/asus-fan-ctl status 2>/dev/null || echo 'hwmon unavailable on this machine')"

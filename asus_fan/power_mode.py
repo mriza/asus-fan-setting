@@ -123,7 +123,7 @@ def read_system_power_mode(
 def resolve_target_profile(user_mode: str, system_power_mode: str) -> str:
     """Resolve active fan curve profile ('factory'|'quiet'|'balanced'|'performance')."""
     if user_mode not in USER_MODES:
-        raise InvalidModeError(f"Mode pengguna tidak dikenal: {user_mode!r}")
+        raise InvalidModeError(f"Unknown user mode: {user_mode!r}")
     if user_mode == "factory":
         return "factory"
     if user_mode == "auto":

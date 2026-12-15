@@ -1,100 +1,102 @@
-# Desain Aplikasi: `asus-fan-setting` (ASUS ROG Zephyrus G14 Fan Control)
+# Design Specification: `asus-fan-setting` (ASUS ROG Zephyrus G14 Fan Control)
 
-- **Tanggal:** 2026-12-15
-- **Target Hardware Utama:** ASUS ROG Zephyrus G14 Gen 1 (`GA401IV`, AMD Ryzen 9 4900HS + RTX 2060 Max-Q), Linux `asus-nb-wmi` / `asus_custom_fan_curve` (Fedora + KDE Plasma + `tuned-adm`/`tuned-ppd`)
-- **Metodologi:** `obra/superpowers` (brainstorm → design → plan → TDD → review) + `DeadInternetStudios/100x-engineer-skill` (6 properti verifikasi + mutation/red-proof + `verify/ledger.tsv`)
-
----
-
-## 1. Tujuan & Alasan (Intent & Why)
-
-Versi sebelumnya belum dipakai karena model kerjanya belum jelas dan memiliki beberapa cacat nyata (mode aktif tidak tersimpan saat diterapkan, skala suhu terdeteksi namun tidak digunakan saat menulis, symlink unit systemd rusak, belum memantau perubahan Power Mode, serta ledger verifikasi masih manual).
-
-Aplikasi ini dirancang ulang dari awal agar memiliki **model kerja yang jelas, transparan, aman, dan persisten** untuk menjaga suhu laptop ASUS lebih dingin dibanding kurva pabrik — saat boot, reboot, wake from sleep, maupun saat pengguna mengganti Power Mode di KDE/sistem.
+- **Date:** 2026-12-15
+- **Primary Hardware Target:** ASUS ROG Zephyrus G14 Gen 1 (`GA401IV`, AMD Ryzen 9 4900HS + RTX 2060 Max-Q), Linux `asus-nb-wmi` / `asus_custom_fan_curve` (Fedora + KDE Plasma + `tuned-adm`/`tuned-ppd`)
+- **Methodology:** `obra/superpowers` (brainstorm → design → plan → TDD → review) + `DeadInternetStudios/100x-engineer-skill` (6 verification properties + mutation/red-proof + `verify/ledger.tsv`)
 
 ---
 
-## 2. Goals, Non-Goals, dan Anti-Goals
+## 1. Intent & Why
+
+The previous v1 implementation was never adopted in daily use because its operating model was unclear and contained concrete defects (active mode was not persisted when switching profiles, detected temperature scale was unused when writing, systemd unit symlinks were broken, Power Mode changes were not monitored, and the verification ledger was manual).
+
+This application is redesigned from scratch around a **clear, transparent, safe, and persistent operating model** to keep ASUS laptop temperatures lower than the factory curve — across boot, reboot, wake from sleep, and live Power Mode switches in KDE/system settings.
+
+---
+
+## 2. Goals, Non-Goals, and Anti-Goals
 
 ### Goals
-1. **Deteksi `hwmon` dinamis:** Saat Setup awal dan di setiap operasi baca/tulis/sync, aplikasi mendeteksi folder `hwmon` dengan `name == "asus_custom_fan_curve"` dan 8 titik kurva untuk `pwm1` (CPU) serta `pwm2` (GPU).
-2. **4 Set Kurva (CPU & GPU):**
-   - `factory` (**Factory Default**): disalin dari `hwmon` pada Setup pertama kali.
-   - `quiet` (**Quiet**): senyap dan hemat baterai, tetap aman pada suhu tinggi.
-   - `balanced` (**Balanced**): agresif-dingin namun halus dan tidak terlalu berisik saat *boost spike* ringan Ryzen.
-   - `performance` (**Performance**): pendinginan dini dan agresif untuk lonjakan beban & daya CPU+GPU.
-3. **5 Mode Pilihan Pengguna (Adaptif + Kunci Manual):**
-   - `factory`: mengembalikan kurva pabrik (`pwm*_enable = 2`).
-   - `auto` (**Otomatis — Ikuti Power Mode**): membaca Power Mode sistem dan otomatis menerapkan kurva kipas yang sesuai (KDE **Power Save** / `power-saver` / `quiet` → `quiet`, `balanced` → `balanced`, `performance` → `performance`).
-   - `quiet`, `balanced`, `performance`: mengunci kurva kipas secara manual ke profil tersebut, tanpa mengubah Power Mode sistem.
-4. **Antarmuka CLI + GUI Ringan:** Satu CLI backend (`asus-fan-ctl`) sebagai sumber kebenaran tunggal + jendela desktop PySide6 (`rog-fan-switcher`).
-5. **Persistensi Penuh:** Pilihan mode pengguna tetap bertahan saat **boot**, **reboot**, **wake from sleep**, dan **perubahan Power Mode sistem** secara *real-time*.
-6. **Verifikasi Ketat:** TDD (`python3 -m unittest` mencakup backend, watcher, dan GUI *offscreen*) + *explicit-state property checker* ala `100x` (6 jenis properti + bukti *mutation/red-run* + `verify/ledger.tsv`).
+1. **Dynamic `hwmon` detection:** During initial Setup and on every read/write/sync operation, detect the `hwmon` directory where `name == "asus_custom_fan_curve"` with 8 curve points for `pwm1` (CPU) and `pwm2` (GPU).
+2. **4 Curve Profiles (CPU & GPU):**
+   - `factory` (**Factory Default**): copied verbatim from `hwmon` on initial Setup.
+   - `quiet` (**Quiet**): quiet and battery-friendly, with safe high-temperature ramp-up.
+   - `balanced` (**Balanced**): cool and progressive without annoying noise during light Ryzen boost spikes.
+   - `performance` (**Performance**): early, aggressive cooling for high CPU+GPU load and power spikes.
+3. **5 User Modes (Adaptive + Manual Lock):**
+   - `factory`: restores factory curves (`pwm*_enable = 2`).
+   - `auto` (**Auto — Follow System Power Mode**): reads system Power Mode and applies the matching fan curve (KDE **Power Save** / `power-saver` / `quiet` → `quiet`, `balanced` → `balanced`, `performance` → `performance`).
+   - `quiet`, `balanced`, `performance`: manually locks the fan curve to the selected profile without changing system Power Mode.
+4. **CLI + Lightweight GUI:** One backend CLI (`asus-fan-ctl`) as the single source of truth, plus a PySide6 desktop window (`rog-fan-switcher`).
+5. **Full Persistence:** User choice persists across **boot**, **reboot**, **wake from sleep**, and **real-time system Power Mode changes**.
+6. **Rigorous Verification:** TDD (`python3 -m unittest` covering backend, watcher, and offscreen GUI) + `100x`-style explicit-state property checker (6 property kinds + mutation/red-run evidence + `verify/ledger.tsv`).
 
 ### Non-Goals
-- Tidak menggantikan `asusd` (tidak mengatur RGB/Aura, AniMe Matrix, GPU MUX, charge limit, atau power limit CPU/SPL).
-- Tidak menyediakan editor grafik kurva interaktif (drag-and-drop) pada versi ini; pengguna dapat meninjau tabel kurva secara *read-only*.
-- Tidak menyediakan *system tray applet* permanen.
+- Does not replace `asusd` (does not manage RGB/Aura, AniMe Matrix, GPU MUX, battery charge limits, or CPU SPL power limits).
+- Does not provide an interactive drag-and-drop curve editor in v2; users inspect curve tables read-only.
+- Does not provide a permanent system tray applet.
 
-### Anti-Goals (Kegagalan Mutlak)
-1. **DILARANG mengubah atau memaksa Power Mode sistem (`platform_profile` / `tuned-adm` / KDE Power Management).** Akses ke Power Mode sistem bersifat **strictly read-only**. Memilih kurva kipas `performance` saat sistem di `balanced` hanya mengubah kurva kipas, bukan Power Mode sistem.
-2. **DILARANG mengeksekusi file state sebagai skrip shell** (tidak ada `source *.env` pada state yang dijalankan sebagai root). Seluruh state disimpan dalam JSON tervalidasi.
-3. **DILARANG menyimpan path `/sys/class/hwmon/hwmonN` secara statis antar-boot.** Path selalu dideteksi ulang secara dinamis.
-4. **DILARANG menghapus atau merusak backup `Factory Default`** pada operasi normal (`setup`, `set-mode`, `sync`, `watch`, `reset`).
-
----
-
-## 3. Batasan Lingkungan & Fakta Hardware (Constraints)
-
-Berdasarkan pemeriksaan langsung pada perangkat target (`ROG Zephyrus G14 GA401IV`, kernel `7.2.11`, Fedora 45):
-- **Runtime tersedia tanpa paket tambahan:** Python `3.15.2`, PySide6 `6.12.1`, `gdbus`, `busctl`, `jq`, `tuned-adm`. (`pytest` dan `node` tidak terpasang; seluruh test dan property checker berjalan murni dengan Python 3 stdlib + PySide6.)
-- **Dua `hwmon` di bawah `asus-nb-wmi`:**
-  - `name == "asus"` (mis. `hwmon7`): sensor RPM (`fan1_input`/`fan2_input`, label `cpu_fan`/`gpu_fan`). Opsional dibaca untuk menampilkan RPM live; **bukan** target tulis kurva.
-  - `name == "asus_custom_fan_curve"` (mis. `hwmon8`): target utama baca/tulis 8 titik `pwm1` & `pwm2` serta `pwm1_enable`/`pwm2_enable`.
-- **Skala suhu & PWM:**
-  - Mesin target memakai **°C langsung (`20`–`98`)**; beberapa versi kernel lain memakai miliderajat (`20000`–`98000`). Deteksi skala suhu dilakukan dinamis (`< 1000` → skala `1`; `>= 1000` → skala `1000`) dan selalu diterapkan saat membaca maupun menulis.
-  - Nilai PWM berada di rentang **0–255** (`255` = 100%).
-- **Semantik `pwm*_enable` (`asus_custom_fan_curve`):**
-  - `1` = kurva kustom aktif.
-  - `2` = mode otomatis pabrik (menonaktifkan override kustom).
-  - `3` = reset buffer titik kurva kernel ke nilai pabrik + kembali ke mode `2`.
-  - **Urutan tulis wajib:** tulis seluruh 16 file titik (`temp` & `pwm`) per channel terlebih dahulu sebelum menulis `pwm*_enable` (mencegah `EINVAL`).
-- **Sumber Power Mode (Read-Only):**
-  - Primer: `/sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-*/profile` (fallback `/sys/firmware/acpi/platform_profile`).
-  - Sekunder (fallback jika sysfs tidak tersedia): `tuned-adm active` atau `powerprofilesctl get`.
-- **Lokasi pemasangan:** `/opt/asus-fan-ctl/`, symlink eksekutabel di `/usr/local/bin/`, symlink unit systemd di `/etc/systemd/system/`, state di `/var/lib/asus-fan-ctl/`, izin GUI lewat `/etc/sudoers.d/asus-fan-ctl` (`0440`, divalidasi `visudo -cf`).
+### Anti-Goals (Absolute Failures)
+1. **NEVER modify or force system Power Mode (`platform_profile` / `tuned-adm` / KDE Power Management).** Access to system Power Mode is **strictly read-only**. Selecting the `performance` fan curve while the system is in `balanced` changes only the fan curve, never the system Power Mode.
+2. **NEVER execute state files as shell scripts** (no `source *.env` on root-owned state). All state is validated JSON.
+3. **NEVER persist `/sys/class/hwmon/hwmonN` paths statically across reboots.** Paths are always re-detected dynamically.
+4. **NEVER delete or overwrite the `Factory Default` backup** during normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`).
 
 ---
 
-## 4. Pendekatan yang Dipertimbangkan (Approaches)
+## 3. Environment Constraints & Hardware Facts
 
-| Opsi | Ringkasan | Trade-off | Keputusan |
+Observed directly on the target machine (`ROG Zephyrus G14 GA401IV`, kernel `7.2.11`, Fedora 45):
+- **Available runtimes without extra packages:** Python `3.15.2`, PySide6 `6.12.1`, `gdbus`, `busctl`, `jq`, `tuned-adm`. (`pytest` and `node` are not installed; all tests and property checkers run purely with Python 3 stdlib + PySide6.)
+- **Two `hwmon` devices under `asus-nb-wmi`:**
+  - `name == "asus"` (e.g., `hwmon7`): RPM sensor (`fan1_input`/`fan2_input`, labels `cpu_fan`/`gpu_fan`). Optionally read for live RPM display; **not** a curve write target.
+  - `name == "asus_custom_fan_curve"` (e.g., `hwmon8`): primary read/write target with 8 `pwm1` & `pwm2` curve points plus `pwm1_enable`/`pwm2_enable`.
+- **Temperature & PWM scaling:**
+  - Target hardware uses **raw °C (`20`–`98`)**; some kernels expose millidegrees (`20000`–`98000`). Scale is detected dynamically (`< 1000` → scale `1`; `>= 1000` → scale `1000`) and applied on both reads and writes.
+  - PWM values range **0–255** (`255` = 100%).
+- **`pwm*_enable` semantics (`asus_custom_fan_curve`):**
+  - `1` = custom fan curve active.
+  - `2` = automatic factory curve active (disables custom override).
+  - `3` = reset kernel curve buffers to factory defaults + return to mode `2`.
+  - **Required write order:** write all 16 point files (`temp` & `pwm`) per channel before writing `pwm*_enable` (prevents `EINVAL`).
+- **Power Mode Sources (Read-Only):**
+  - Primary: `/sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-*/profile` (fallback `/sys/firmware/acpi/platform_profile`).
+  - Secondary (fallback if sysfs unavailable): `tuned-adm active` or `powerprofilesctl get`.
+- **Install layout:** `/opt/asus-fan-ctl/`, executable symlinks in `/usr/local/bin/`, systemd unit symlinks in `/etc/systemd/system/`, state in `/var/lib/asus-fan-ctl/`, GUI privilege config in `/etc/sudoers.d/asus-fan-ctl` (`0440`, validated via `visudo -cf`), systemwide desktop shortcut symlink in `/usr/share/applications/rog-fan-switcher.desktop`, bundled 128×128 PNG icon at `/opt/asus-fan-ctl/assets/asus-rog.png`.
+
+---
+
+## 4. Approaches Considered
+
+| Option | Summary | Trade-offs | Decision |
 |---|---|---|---|
-| **Opsi 1: Core Python Terpadu + PySide6 GUI + Systemd Oneshot & Event Watcher** | Paket Python 3 murni (`asus_fan/`) untuk deteksi `hwmon`, generator kurva, state JSON atomik, resolver Power Mode, CLI, dan watcher; GUI PySide6; persistensi via 2 oneshot (`boot`, `wake`) + 1 watcher ringan (`gdbus monitor` + fallback poll sysfs). | (+) Satu bahasa, nol duplikasi, JSON aman & atomik, sangat mudah diuji TDD & diverifikasi propertinya tanpa dependensi baru. (-) Startup CLI ~30–50 ms lebih lambat dari Bash. | **Dipilih** |
-| **Opsi 2: Backend Bash + Watcher Bash + GUI PySide6** | Menulis ulang CLI & watcher dalam Bash, GUI tetap PySide6. | (+) Startup CLI ~5 ms. (-) State machine 5 mode, interpolasi kurva, penulisan atomik, dan property checker formal jauh lebih rapuh di Bash. | Ditolak |
-| **Opsi 3: Satu Daemon Root IPC/D-Bus + Klien GUI/CLI** | Satu daemon root menangani boot, wake, watcher, dan IPC dari GUI/CLI. | (+) Tanpa `sudoers`, cukup 1 service. (-) Kompleksitas protokol IPC/polkit & recovery melampaui kebutuhan aplikasi personal yang sederhana dan transparan. | Ditolak |
+| **Option 1: Unified Python Core + PySide6 GUI + Systemd Oneshot & Event Watcher** | Pure Python 3 package (`asus_fan/`) for `hwmon` detection, curve generator, atomic JSON state, Power Mode resolver, CLI, and watcher; PySide6 GUI; persistence via 2 oneshot units (`boot`, `wake`) + 1 lightweight watcher (`gdbus monitor` + sysfs poll fallback). | (+) Single language, zero duplication, safe atomic JSON, straightforward TDD and formal property checking without extra dependencies. (-) CLI startup ~30–50 ms slower than Bash. | **Chosen** |
+| **Option 2: Bash Backend + Bash Watcher + PySide6 GUI** | Rewrite CLI & watcher in Bash, keep PySide6 GUI. | (+) ~5 ms CLI startup. (-) 5-mode state machine, curve interpolation, atomic writes, and formal property verification are much more fragile in Bash. | Rejected |
+| **Option 3: Single Root IPC/D-Bus Daemon + CLI/GUI Clients** | Single root daemon handles boot, wake, watcher, and IPC requests from CLI/GUI. | (+) No `sudoers`, single unit. (-) IPC/polkit protocol and recovery complexity outweigh benefits for a simple, auditable personal tool. | Rejected |
 
 ---
 
-## 5. Desain Rinci
+## 5. Detailed Design
 
-### 5.1 Struktur Paket & File
+### 5.1 Package & File Structure
 
 ```text
 asus-fan-setting/
 ├── asus_fan/
 │   ├── __init__.py
-│   ├── hwmon.py        # Deteksi hwmon kurva & RPM, skala suhu, baca/tulis aman
-│   ├── curves.py       # 4 kurva, konversi pct↔pwm, interpolasi, safety floor, validator
-│   ├── power_mode.py   # Pembaca & normalizer Power Mode (read-only), profile resolver
-│   ├── state.py        # Penyimpanan JSON atomik (/var/lib/asus-fan-ctl/) + flock
-│   ├── controller.py   # Orkestrasi setup, set_mode, sync, status, reset
-│   ├── watcher.py      # Event watcher D-Bus + fallback poll sysfs dengan debounce
-│   ├── cli.py          # Entry point CLI: asus-fan-ctl
-│   └── gui.py          # Entry point GUI PySide6: rog-fan-switcher
+│   ├── hwmon.py        # Dynamic curve & RPM hwmon detection, temp scaling, safe sysfs I/O
+│   ├── curves.py       # 4 curves, pct↔pwm conversion, interpolation, auto-lift floor, validator
+│   ├── power_mode.py   # Read-only Power Mode reader & normalizer, profile resolver
+│   ├── state.py        # Atomic JSON storage (/var/lib/asus-fan-ctl/) + flock
+│   ├── controller.py   # Orchestrates setup, set_mode, sync, status, reset
+│   ├── watcher.py      # Debounced D-Bus + sysfs poll watcher
+│   ├── cli.py          # CLI entry point: asus-fan-ctl
+│   └── gui.py          # PySide6 GUI entry point: rog-fan-switcher
+├── assets/
+│   └── asus-rog.png    # Bundled 128x128 custom ROG PNG icon
 ├── bin/
-│   ├── asus-fan-ctl        # Wrapper eksekutabel → python3 -m asus_fan.cli
-│   └── rog-fan-switcher    # Wrapper eksekutabel → python3 -m asus_fan.gui
+│   ├── asus-fan-ctl        # Executable wrapper -> python3 -m asus_fan.cli
+│   └── rog-fan-switcher    # Executable wrapper -> python3 -m asus_fan.gui
 ├── systemd/
 │   ├── asus-fan-boot.service
 │   ├── asus-fan-wake.service
@@ -103,18 +105,18 @@ asus-fan-setting/
 │   └── rog-fan-switcher.desktop
 ├── install.sh
 ├── uninstall.sh
-├── tests/              # Unit & integration test (python3 -m unittest)
+├── tests/              # Unit & integration tests (python3 -m unittest)
 └── verify/             # 100x property checker, mutation runner, red evidence, ledger.tsv
 ```
 
-### 5.2 Spesifikasi 4 Set Kurva (8 Titik, CPU `pwm1` & GPU `pwm2`)
+### 5.2 4-Curve Specification (8 Points, CPU `pwm1` & GPU `pwm2`)
 
-Konversi persen ke PWM: `pwm = (pct * 255 + 50) // 100` (hanya menerima integer `0..100`).
+Percentage-to-PWM conversion: `pwm = (pct * 255 + 50) // 100` (accepts integer `0..100` only).
 
-1. **`factory` (Factory Default):** disalin dari `hwmon` pada Setup pertama kali ke `factory_default.json` (immutable selama aplikasi terpasang).
-2. **Kurva dasar `quiet`, `balanced`, `performance` (persentase % terhadap 0–255):**
+1. **`factory` (Factory Default):** copied from `hwmon` on initial Setup to `factory_default.json` (immutable while installed).
+2. **Base `quiet`, `balanced`, `performance` curves (% of 0–255):**
 
-| Titik | `quiet` (T°C → CPU% / GPU%) | `balanced` (T°C → CPU% / GPU%) | `performance` (T°C → CPU% / GPU%) |
+| Point | `quiet` (T°C → CPU% / GPU%) | `balanced` (T°C → CPU% / GPU%) | `performance` (T°C → CPU% / GPU%) |
 |---|---|---|---|
 | 1 | 30°C → 0% / 0% | 30°C → 20% / 20% | 30°C → 30% / 30% |
 | 2 | 45°C → 12% / 12% | 45°C → 28% / 28% | 45°C → 42% / 42% |
@@ -125,55 +127,55 @@ Konversi persen ke PWM: `pwm = (pct * 255 + 50) // 100` (hanya menerima integer 
 | 7 | 85°C → 75% / 78% | 78°C → 90% / 92% | 78°C → 96% / 98% |
 | 8 | 92°C → 90% / 90% | 85°C → 100% / 100% | 82°C → 100% / 100% |
 
-3. **Jaminan keamanan saat generasi kurva di `setup` (auto-lift, tidak menolak setup):**
-   - Setiap kurva wajib lulus validasi: tepat 8 titik per channel, suhu monotonik non-menurun dalam `0..105°C`, PWM monotonik non-menurun dalam `0..255`.
-   - Untuk `balanced`: pada setiap titik `(T, pwm)`, nilai di-**auto-lift** dengan `pwm = min(255, max(base_pwm, interp_pwm(factory, T)))`, lalu monotonisitas ditegakkan ulang (`p[i] = max(p[i], p[i-1])`).
-   - Untuk `performance`: pada setiap titik `(T, pwm)`, nilai di-**auto-lift** dengan `pwm = min(255, max(base_pwm, interp_pwm(factory, T), interp_pwm(balanced, T)))`, lalu monotonisitas ditegakkan ulang.
+3. **Safety floor during `setup` (auto-lift, never rejects setup):**
+   - Every curve must pass validation: 8 points per channel, monotonic non-decreasing temps in `0..105°C`, monotonic non-decreasing PWM in `0..255`.
+   - For `balanced`: at each `(T, pwm)`, apply `pwm = min(255, max(base_pwm, interp_pwm(factory, T)))`, then re-enforce monotonic non-decreasing PWM (`p[i] = max(p[i], p[i-1])`).
+   - For `performance`: at each `(T, pwm)`, apply `pwm = min(255, max(base_pwm, interp_pwm(factory, T), interp_pwm(balanced, T)))`, then re-enforce monotonic non-decreasing PWM.
 
-### 5.3 Pemetaan Power Mode & Resolver (Read-Only)
+### 5.3 Power Mode Mapping & Resolver (Read-Only)
 
 - `normalize_power_mode(raw) -> "quiet" | "balanced" | "performance"`:
-  - `quiet`, `low-power`, `power-saver`, `powersave`, `power save`, atau substring `powersave`/`quiet`/`low-power` (case-insensitive) → **`"quiet"`**
-  - `balanced` atau substring `balanced` → **`"balanced"`**
-  - `performance`, `overboost`, `turbo`, atau substring `performance`/`throughput` → **`"performance"`**
-  - Nilai kosong/tak dikenal → fallback aman **`"balanced"`**.
+  - `quiet`, `low-power`, `power-saver`, `powersave`, `power save`, or substring `powersave`/`quiet`/`low-power` (case-insensitive) → **`"quiet"`**
+  - `balanced` or substring `balanced` → **`"balanced"`**
+  - `performance`, `overboost`, `turbo`, or substring `performance`/`throughput` → **`"performance"`**
+  - Empty/unknown values → safe fallback **`"balanced"`**.
 - `resolve_target_profile(user_mode, system_power_mode) -> "factory" | "quiet" | "balanced" | "performance"`:
   - `"factory"` → `"factory"`
-  - `"quiet" | "balanced" | "performance"` → `user_mode` (kunci manual; Power Mode sistem **tidak pernah diubah**)
+  - `"quiet" | "balanced" | "performance"` → `user_mode` (manual lock; system Power Mode is **never modified**)
   - `"auto"` → `normalize_power_mode(system_power_mode)`
 
-### 5.4 State Machine, Transisi Terjaga, Penyimpanan, & CLI
+### 5.4 State Machine, Guarded Transitions, Storage, & CLI
 
-Direktori state: `/var/lib/asus-fan-ctl/` (override uji: `ASUS_FAN_STATE_DIR`). Seluruh penulisan JSON dilakukan atomik (`write temp` → `fsync` → `os.replace`) di bawah `flock` pada `<state_dir>/.lock`.
+State directory: `/var/lib/asus-fan-ctl/` (test override: `ASUS_FAN_STATE_DIR`). All JSON writes are atomic (`mkstemp` → `fsync` → `os.replace`) under `flock` on `<state_dir>/.lock`.
 
-File state:
-- `factory_default.json` — backup pabrik asli (`pwm1`, `pwm2`, `temp_scale`, `captured_at`, `system_power_mode_at_capture`).
-- `profiles.json` — 3 kurva tergenerasi (`quiet`, `balanced`, `performance`).
+State files:
+- `factory_default.json` — original factory backup (`pwm1`, `pwm2`, `temp_scale`, `captured_at`, `system_power_mode_at_capture`).
+- `profiles.json` — 3 generated curves (`quiet`, `balanced`, `performance`).
 - `config.json` — `{"version": 1, "mode": "factory"|"auto"|"quiet"|"balanced"|"performance", "updated_at": "..."}`.
 
-Tabel transisi lengkap:
-- **`setup`:** Diizinkan saat `UNINITIALIZED` (reset kernel buffer via `3` jika `pwm*_enable == 1`, tangkap `factory_default.json` jika belum ada, bangun `profiles.json`, simpan `config.json` mode=`"factory"`, terapkan `factory` `enable=2`). Ditolak (`AlreadyInitializedError`) saat `INITIALIZED`.
-- **`set-mode <m>`:** Ditolak (`NotInitializedError`) saat `UNINITIALIZED`; ditolak (`InvalidModeError`) jika `<m>` tak valid. Saat `INITIALIZED`, tulis `hwmon` terlebih dahulu, baru simpan `config.json`.
-- **`sync`:** No-op exit `0` (`skipped_uninitialized`) saat `UNINITIALIZED`; saat `INITIALIZED`, re-deteksi `hwmon`, resolve `config.mode` dengan Power Mode sistem, dan terapkan ke `hwmon`.
-- **`status [--with-curves]`:** Selalu diizinkan; cetak JSON status lengkap.
-- **`reset`:** Ditolak (`NotInitializedError`) saat `UNINITIALIZED`. Saat `INITIALIZED`, pulihkan `factory_default.json` + `enable=2`, hapus `config.json` & `profiles.json` (pertahankan `factory_default.json`).
-- **`watch`:** Sync awal + pantau D-Bus `PowerProfiles` + fallback poll sysfs `platform-profile` & `pwm*_enable`; debounce `0.5s` lalu panggil `sync`.
+Transition summary:
+- **`setup`:** Allowed when `UNINITIALIZED` (resets kernel buffer via `pwm*_enable = 3` if dirty `enable == 1`, captures `factory_default.json` if absent, generates `profiles.json`, saves `config.json` with `mode="factory"`, applies `factory` `enable=2`). Rejected (`AlreadyInitializedError`) when `INITIALIZED`.
+- **`set-mode <m>`:** Rejected (`NotInitializedError`) when `UNINITIALIZED`; rejected (`InvalidModeError`) if `<m>` invalid. When `INITIALIZED`, writes `hwmon` first, then saves `config.json`.
+- **`sync`:** Explicit no-op exit `0` (`skipped_uninitialized`) when `UNINITIALIZED`; when `INITIALIZED`, re-detects `hwmon`, resolves `config.mode` against system Power Mode, and applies target curve to `hwmon`.
+- **`status [--with-curves]`:** Always allowed; prints JSON status.
+- **`reset`:** Rejected (`NotInitializedError`) when `UNINITIALIZED`. When `INITIALIZED`, restores `factory_default.json` + `enable=2`, removes `config.json` & `profiles.json` (preserves `factory_default.json`).
+- **`watch`:** Initial `sync` + monitors D-Bus `PowerProfiles` + sysfs `platform-profile` & `pwm*_enable` polling; `0.5s` debounce before calling `sync`.
 
-### 5.5 Persistensi Systemd (3 Unit)
+### 5.5 Systemd Persistence (3 Units)
 
-Disimpan di `/opt/asus-fan-ctl/systemd/` dan di-symlink ke `/etc/systemd/system/`:
+Stored in `/opt/asus-fan-ctl/systemd/` and symlinked into `/etc/systemd/system/`:
 1. `asus-fan-boot.service` (`oneshot`, `multi-user.target`)
 2. `asus-fan-wake.service` (`oneshot`, `After`/`WantedBy` `suspend`/`hibernate`/`hybrid-sleep`/`suspend-then-hibernate`)
 3. `asus-fan-watch.service` (`simple`, `Restart=on-failure`)
 
-### 5.6 Antarmuka GUI (`rog-fan-switcher`, PySide6)
+### 5.6 GUI (`rog-fan-switcher`, PySide6)
 
-- Memanggil `asus-fan-ctl status --with-curves` saat dibuka & refresh (deteksi ulang `hwmon`).
-- Saat `UNINITIALIZED`: tombol **Setup Profil Kipas** tampil, mode & tombol Terapkan tersembunyi, `Tools > Reset ke Factory Default` nonaktif.
-- Tepat setelah Setup berhasil: langsung beralih menampilkan 5 radio button + pratinjau tabel kurva + tombol Terapkan tanpa perlu restart.
-- `Tools > Reset ke Factory Default`: konfirmasi → `reset` → kembali ke tampilan Setup.
+- Calls `asus-fan-ctl status --with-curves` on open and refresh (re-detecting `hwmon`).
+- When `UNINITIALIZED`: shows **Setup Fan Profiles** button, hides mode radios and Apply button, disables `Tools > Reset to Factory Default`.
+- Immediately after Setup succeeds: switches directly to the 5 mode radio buttons + read-only curve preview table + Apply button without restarting.
+- `Tools > Reset to Factory Default`: confirmation dialog → `reset` → returns immediately to Setup view.
 
-### 5.7 Strategi Verifikasi (`superpowers` TDD + `100x` Properties)
+### 5.7 Verification Strategy (`superpowers` TDD + `100x` Properties)
 
-1. `python3 -m unittest discover -s tests -v` (mencakup unit, integrasi, watcher, packaging, dan GUI `QT_QPA_PLATFORM=offscreen`).
-2. `verify/check_properties.py` (BFS exhaustive 6 properti `100x` pada fungsi nyata `asus_fan`) + `verify/mutate.py` + bukti merah asli `verify/red/` + `verify/ledger.tsv`.
+1. `python3 -m unittest discover -s tests -v` (unit, integration, watcher, packaging, and `QT_QPA_PLATFORM=offscreen` GUI tests).
+2. `verify/check_properties.py` (exhaustive BFS over real `asus_fan` functions checking all 6 `100x` property kinds) + `verify/mutate.py` + authentic failing traces in `verify/red/` + `verify/ledger.tsv`.

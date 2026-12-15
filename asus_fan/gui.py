@@ -110,7 +110,7 @@ class FanSwitcherWindow(QWidget):
         tools_menu = QMenu("Tools", self)
         self.action_refresh = tools_menu.addAction("Refresh Status")
         self.action_refresh.triggered.connect(self.refresh_status)
-        self.action_reset = tools_menu.addAction("Reset ke Factory Default")
+        self.action_reset = tools_menu.addAction("Reset to Factory Default")
         self.action_reset.triggered.connect(self.reset_to_factory)
         self._menubar.addMenu(tools_menu)
 
@@ -120,16 +120,16 @@ class FanSwitcherWindow(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setMenuBar(self._menubar)
 
-        self.lbl_hwmon = QLabel("hwmon: mendeteksi...")
+        self.lbl_hwmon = QLabel("hwmon: detecting...")
         self.lbl_hwmon.setStyleSheet("color: palette(mid); font-size: 11px;")
         self.lbl_hwmon.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.lbl_hwmon)
 
-        self.lbl_power_mode = QLabel("Power Mode: - (sistem, read-only)")
+        self.lbl_power_mode = QLabel("Power Mode: - (system, read-only)")
         self.lbl_power_mode.setStyleSheet("font-size: 12px;")
         layout.addWidget(self.lbl_power_mode)
 
-        self.lbl_active_info = QLabel("Kurva Aktif: -")
+        self.lbl_active_info = QLabel("Active Curve: -")
         self.lbl_active_info.setStyleSheet("font-size: 12px; font-weight: 600;")
         layout.addWidget(self.lbl_active_info)
 
@@ -143,22 +143,22 @@ class FanSwitcherWindow(QWidget):
         self.lbl_hint.setStyleSheet("color: palette(mid); font-size: 12px;")
         layout.addWidget(self.lbl_hint)
 
-        self.btn_setup = QPushButton("Setup Profil Kipas")
+        self.btn_setup = QPushButton("Setup Fan Profiles")
         self.btn_setup.setToolTip(
-            "Deteksi hwmon, simpan kurva pabrik saat ini sebagai Factory Default, "
-            "dan buat profil Quiet, Balanced, dan Performance."
+            "Detect hwmon, save the current factory curve as Factory Default, "
+            "and generate Quiet, Balanced, and Performance profiles."
         )
         self.btn_setup.clicked.connect(self.do_setup)
         layout.addWidget(self.btn_setup)
 
-        self.rb_factory = QRadioButton("Factory Default — Kurva bawaan pabrik")
+        self.rb_factory = QRadioButton("Factory Default — Original hardware fan curve")
         self.rb_auto = QRadioButton(
-            "Otomatis — Ikuti Power Mode sistem (Power Save → Quiet)"
+            "Auto — Follow system Power Mode (Power Save → Quiet)"
         )
-        self.rb_quiet = QRadioButton("Quiet — Kunci manual (senyap)")
-        self.rb_balanced = QRadioButton("Balanced — Kunci manual (agresif dingin, halus)")
+        self.rb_quiet = QRadioButton("Quiet — Manual lock (low noise)")
+        self.rb_balanced = QRadioButton("Balanced — Manual lock (cool & smooth)")
         self.rb_performance = QRadioButton(
-            "Performance — Kunci manual (pendinginan maksimal)"
+            "Performance — Manual lock (maximum cooling)"
         )
 
         self._mode_buttons: dict[str, QRadioButton] = {
@@ -174,12 +174,12 @@ class FanSwitcherWindow(QWidget):
             btn.toggled.connect(self._on_mode_radio_toggled)
             layout.addWidget(btn)
 
-        self.lbl_preview_title = QLabel("Pratinjau Kurva (CPU / GPU):")
+        self.lbl_preview_title = QLabel("Curve Preview (CPU / GPU):")
         self.lbl_preview_title.setStyleSheet("font-size: 12px; font-weight: 600;")
         layout.addWidget(self.lbl_preview_title)
 
         self.tbl_curve = QTableWidget(8, 3, self)
-        self.tbl_curve.setHorizontalHeaderLabels(["Suhu", "CPU (pwm1)", "GPU (pwm2)"])
+        self.tbl_curve.setHorizontalHeaderLabels(["Temp", "CPU (pwm1)", "GPU (pwm2)"])
         self.tbl_curve.verticalHeader().setVisible(False)
         self.tbl_curve.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_curve.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
@@ -196,11 +196,11 @@ class FanSwitcherWindow(QWidget):
         btn_row = QHBoxLayout()
         btn_row.addStretch()
 
-        self.btn_apply = QPushButton("Terapkan")
+        self.btn_apply = QPushButton("Apply")
         self.btn_apply.setDefault(True)
         self.btn_apply.clicked.connect(self.apply_choice)
 
-        self.btn_close = QPushButton("Tutup")
+        self.btn_close = QPushButton("Close")
         self.btn_close.clicked.connect(self.close)
 
         btn_row.addWidget(self.btn_apply)
@@ -218,8 +218,8 @@ class FanSwitcherWindow(QWidget):
         rc, out, err = self._run_cmd(["status", "--with-curves"], False)
         if rc != 0:
             self._status_data = {}
-            self.lbl_hwmon.setText("hwmon: gagal membaca status")
-            self.lbl_status.setText(f"Gagal membaca status: {err.strip() or out.strip()}")
+            self.lbl_hwmon.setText("hwmon: failed to read status")
+            self.lbl_status.setText(f"Failed to read status: {err.strip() or out.strip()}")
             self._apply_ui_visibility(initialized=False)
             return
 
@@ -227,17 +227,17 @@ class FanSwitcherWindow(QWidget):
             data = json.loads(out.strip())
         except json.JSONDecodeError as exc:
             self._status_data = {}
-            self.lbl_status.setText(f"Format status tidak valid: {exc}")
+            self.lbl_status.setText(f"Invalid status JSON: {exc}")
             self._apply_ui_visibility(initialized=False)
             return
 
         self._status_data = data
-        hwmon_path = data.get("hwmon_path") or f"tidak terdeteksi ({data.get('hwmon_error', '')})"
+        hwmon_path = data.get("hwmon_path") or f"not detected ({data.get('hwmon_error', '')})"
         self.lbl_hwmon.setText(f"hwmon: {hwmon_path}")
 
         sys_mode = data.get("system_power_mode", "balanced")
         self.lbl_power_mode.setText(
-            f"Power Mode: {display_power_mode_label(sys_mode)} (sistem, read-only)"
+            f"Power Mode: {display_power_mode_label(sys_mode)} (system, read-only)"
         )
 
         rpm = data.get("fan_rpm") or {}
@@ -247,13 +247,13 @@ class FanSwitcherWindow(QWidget):
         initialized = bool(data.get("initialized"))
         eff = data.get("effective_profile") or "-"
         self.lbl_active_info.setText(
-            f"Kurva Aktif: {eff}  |  CPU: {cpu_rpm} · GPU: {gpu_rpm}"
+            f"Active Curve: {eff}  |  CPU: {cpu_rpm} · GPU: {gpu_rpm}"
         )
 
         self._apply_ui_visibility(initialized=initialized)
 
         if initialized:
-            self.lbl_hint.setText("Pilih profil kipas lalu klik Terapkan:")
+            self.lbl_hint.setText("Choose a fan profile and click Apply:")
             user_mode = data.get("user_mode") or "factory"
             target_btn = self._mode_buttons.get(user_mode, self.rb_factory)
             for btn in self._mode_buttons.values():
@@ -264,8 +264,8 @@ class FanSwitcherWindow(QWidget):
             self._update_curve_table()
         else:
             self.lbl_hint.setText(
-                "Belum ada profil kipas. Klik 'Setup Profil Kipas' untuk mengambil nilai pabrik "
-                "dan membuat profil Quiet, Balanced, dan Performance."
+                "Fan profiles are not set up yet. Click 'Setup Fan Profiles' to capture factory "
+                "values and generate Quiet, Balanced, and Performance curves."
             )
 
         self.adjustSize()
@@ -290,7 +290,7 @@ class FanSwitcherWindow(QWidget):
         selected = self._selected_user_mode()
         sys_mode = self._status_data.get("system_power_mode", "balanced")
         profile_name = resolve_target_profile(selected, sys_mode)
-        self.lbl_preview_title.setText(f"Pratinjau Kurva — {profile_name} (CPU / GPU):")
+        self.lbl_preview_title.setText(f"Curve Preview — {profile_name} (CPU / GPU):")
 
         profile_curves = curves.get(profile_name) or {}
         pwm1 = profile_curves.get("pwm1") or []
@@ -309,14 +309,14 @@ class FanSwitcherWindow(QWidget):
 
     def do_setup(self) -> None:
         self.btn_setup.setEnabled(False)
-        self.lbl_status.setText("Menyiapkan profil...")
+        self.lbl_status.setText("Setting up profiles...")
         QApplication.processEvents()
         try:
             rc, out, err = self._run_cmd(["setup"], True)
             if rc != 0:
-                self.lbl_status.setText(f"Gagal setup: {err.strip() or out.strip()}")
+                self.lbl_status.setText(f"Setup failed: {err.strip() or out.strip()}")
                 return
-            self.lbl_status.setText("Setup selesai. Profil Factory Default & custom siap.")
+            self.lbl_status.setText("Setup complete. Factory Default and custom profiles are ready.")
             self.refresh_status()
         finally:
             self.btn_setup.setEnabled(True)
@@ -324,14 +324,14 @@ class FanSwitcherWindow(QWidget):
     def apply_choice(self) -> None:
         mode = self._selected_user_mode()
         self.btn_apply.setEnabled(False)
-        self.lbl_status.setText(f"Menerapkan mode '{mode}'...")
+        self.lbl_status.setText(f"Applying mode '{mode}'...")
         QApplication.processEvents()
         try:
             rc, out, err = self._run_cmd(["set-mode", mode], True)
             if rc != 0:
-                self.lbl_status.setText(f"Gagal menerapkan: {err.strip() or out.strip()}")
+                self.lbl_status.setText(f"Apply failed: {err.strip() or out.strip()}")
                 return
-            self.lbl_status.setText(f"Mode '{mode}' berhasil diterapkan.")
+            self.lbl_status.setText(f"Mode '{mode}' applied successfully.")
             self.refresh_status()
         finally:
             self.btn_apply.setEnabled(True)
@@ -339,22 +339,22 @@ class FanSwitcherWindow(QWidget):
     def reset_to_factory(self) -> None:
         confirmed = self._confirm(
             self,
-            "Konfirmasi Reset",
-            "Kembalikan kurva kipas ke Factory Default dan hapus konfigurasi aktif?\n"
-            "Anda perlu menjalankan Setup lagi sebelum mengganti profil custom.",
+            "Confirm Reset",
+            "Restore fan curves to Factory Default and remove active configuration?\n"
+            "You will need to run Setup again before applying custom profiles.",
         )
         if not confirmed:
             return
 
         self.btn_apply.setEnabled(False)
-        self.lbl_status.setText("Meriset ke Factory Default...")
+        self.lbl_status.setText("Resetting to Factory Default...")
         QApplication.processEvents()
         try:
             rc, out, err = self._run_cmd(["reset"], True)
             if rc != 0:
-                self.lbl_status.setText(f"Gagal reset: {err.strip() or out.strip()}")
+                self.lbl_status.setText(f"Reset failed: {err.strip() or out.strip()}")
                 return
-            self.lbl_status.setText("Reset selesai. Kurva dikembalikan ke Factory Default.")
+            self.lbl_status.setText("Reset complete. Fan curves restored to Factory Default.")
             self.refresh_status()
         finally:
             self.btn_apply.setEnabled(True)

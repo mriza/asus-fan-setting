@@ -66,13 +66,13 @@ def _detect_temp_scale(curve_dir: Path) -> int:
     raw = _read_text_safe(curve_dir / "pwm1_auto_point1_temp")
     if raw is None:
         raise HwmonNotFoundError(
-            f"Tidak dapat membaca pwm1_auto_point1_temp di {curve_dir}"
+            f"Unable to read pwm1_auto_point1_temp in {curve_dir}"
         )
     try:
         val = int(raw)
     except ValueError as exc:
         raise HwmonNotFoundError(
-            f"Nilai suhu tidak valid di {curve_dir}: {raw!r}"
+            f"Invalid temperature value in {curve_dir}: {raw!r}"
         ) from exc
     return 1 if val < 1000 else 1000
 
@@ -105,7 +105,7 @@ def discover_hwmon(
         curve_dir = Path(override)
         if not curve_dir.is_dir() or not _has_required_curve_files(curve_dir):
             raise HwmonNotFoundError(
-                f"Direktori hwmon override tidak valid atau tidak lengkap: {curve_dir}"
+                f"Invalid or incomplete hwmon override directory: {curve_dir}"
             )
         rpm_dir = _discover_rpm_dir(hwmon_root, env_map)
         return HwmonDevice(
@@ -127,13 +127,13 @@ def discover_hwmon(
         )
 
     raise HwmonNotFoundError(
-        "Direktori hwmon 'asus_custom_fan_curve' dengan 8 titik pwm1/pwm2 tidak ditemukan."
+        "No 'asus_custom_fan_curve' hwmon directory with 8 pwm1/pwm2 curve points was found."
     )
 
 
 def _validate_channel(channel: str) -> None:
     if channel not in CHANNELS:
-        raise ValueError(f"Channel kipas tidak valid: {channel!r}")
+        raise ValueError(f"Invalid fan channel: {channel!r}")
 
 
 def read_channel_curve(device: HwmonDevice, channel: str) -> list[tuple[int, int]]:
@@ -145,7 +145,7 @@ def read_channel_curve(device: HwmonDevice, channel: str) -> list[tuple[int, int
         pwm_raw = _read_text_safe(device.curve_dir / f"{channel}_auto_point{idx}_pwm")
         if temp_raw is None or pwm_raw is None:
             raise HwmonNotFoundError(
-                f"Gagal membaca titik {idx} channel {channel} di {device.curve_dir}"
+                f"Failed to read point {idx} of channel {channel} in {device.curve_dir}"
             )
         points.append((int(temp_raw) // device.temp_scale, int(pwm_raw)))
     return points
@@ -157,7 +157,7 @@ def read_enable(device: HwmonDevice, channel: str) -> int:
     raw = _read_text_safe(device.curve_dir / f"{channel}_enable")
     if raw is None:
         raise HwmonNotFoundError(
-            f"Gagal membaca {channel}_enable di {device.curve_dir}"
+            f"Failed to read {channel}_enable in {device.curve_dir}"
         )
     return int(raw)
 
@@ -188,7 +188,7 @@ def reset_channel_to_factory_buffer(
         (device.curve_dir / f"{channel}_enable").write_text("3\n", encoding="utf-8")
     except OSError as exc:
         raise FactoryResetRefusedError(
-            f"Kernel menolak reset buffer pabrik ({channel}_enable=3): {exc}"
+            f"Kernel refused factory buffer reset ({channel}_enable=3): {exc}"
         ) from exc
 
 
@@ -202,10 +202,10 @@ def write_channel_curve(
     """Write all 8 (temp, pwm) points to sysfs before updating pwm*_enable."""
     _validate_channel(channel)
     if enable not in (1, 2):
-        raise ValueError(f"Nilai enable tidak valid: {enable!r} (harus 1 atau 2)")
+        raise ValueError(f"Invalid enable value: {enable!r} (must be 1 or 2)")
     if len(points) != POINT_COUNT:
         raise InvalidCurveError(
-            f"Kurva {channel} wajib memiliki {POINT_COUNT} titik, mendapat {len(points)}"
+            f"Curve {channel} must have {POINT_COUNT} points, got {len(points)}"
         )
 
     if dry_run:

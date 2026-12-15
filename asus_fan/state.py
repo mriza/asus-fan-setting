@@ -51,13 +51,13 @@ def _read_json(path: Path) -> dict:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise ValueError(f"Gagal membaca berkas state {path}: {exc}") from exc
+        raise ValueError(f"Failed to read state file {path}: {exc}") from exc
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"JSON tidak valid pada {path}: {exc}") from exc
+        raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"Struktur JSON harus berupa objek di {path}")
+        raise ValueError(f"JSON root must be an object in {path}")
     return data
 
 
@@ -117,7 +117,7 @@ class StateStore:
         system_power_mode: str,
     ) -> dict:
         if temp_scale not in (1, 1000):
-            raise ValueError(f"temp_scale tidak valid: {temp_scale!r}")
+            raise ValueError(f"Invalid temp_scale: {temp_scale!r}")
         payload = {
             "version": 1,
             "captured_at": _utc_now_iso(),
@@ -144,7 +144,7 @@ class StateStore:
         serialized_profiles: dict[str, dict[str, list[list[int]]]] = {}
         for name in CUSTOM_PROFILE_NAMES:
             if name not in profiles:
-                raise InvalidCurveError(f"Profil '{name}' tidak ada")
+                raise InvalidCurveError(f"Missing profile '{name}'")
             serialized_profiles[name] = {
                 ch: _serialize_points(profiles[name][ch]) for ch in CHANNELS
             }
@@ -160,11 +160,11 @@ class StateStore:
         data = _read_json(self.profiles_file)
         profiles = data.get("profiles")
         if not isinstance(profiles, dict):
-            raise InvalidCurveError("Struktur profiles.json tidak valid")
+            raise InvalidCurveError("Invalid profiles.json structure")
         validated: dict[str, dict[str, list[tuple[int, int]]]] = {}
         for name in CUSTOM_PROFILE_NAMES:
             if name not in profiles or not isinstance(profiles[name], dict):
-                raise InvalidCurveError(f"Profil '{name}' hilang dari profiles.json")
+                raise InvalidCurveError(f"Profile '{name}' missing from profiles.json")
             validated[name] = {
                 ch: validate_curve(profiles[name][ch]) for ch in CHANNELS
             }
@@ -173,7 +173,7 @@ class StateStore:
 
     def save_config(self, mode: str) -> dict:
         if mode not in USER_MODES:
-            raise InvalidModeError(f"Mode tidak valid: {mode!r}")
+            raise InvalidModeError(f"Invalid mode: {mode!r}")
         payload = {
             "version": 1,
             "mode": mode,
@@ -186,7 +186,7 @@ class StateStore:
         data = _read_json(self.config_file)
         mode = data.get("mode")
         if mode not in USER_MODES:
-            raise InvalidModeError(f"Mode pada config.json tidak valid: {mode!r}")
+            raise InvalidModeError(f"Invalid mode in config.json: {mode!r}")
         return data
 
     def clear_active_state(self) -> None:

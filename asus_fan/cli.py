@@ -26,32 +26,32 @@ def build_controller(dry_run: bool = False) -> FanController:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="asus-fan-ctl",
-        description="Pengatur kurva kipas ASUS ROG Zephyrus G14 (asus_custom_fan_curve)",
+        description="ASUS ROG Zephyrus G14 fan curve controller (asus_custom_fan_curve)",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Jangan menulis ke sysfs hwmon atau berkas state",
+        help="Do not write to hwmon sysfs or state files",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("setup", help="Tangkap kurva pabrik dan buat profil Quiet/Balanced/Performance")
+    sub.add_parser("setup", help="Capture factory curves and generate Quiet/Balanced/Performance profiles")
 
-    p_mode = sub.add_parser("set-mode", help="Simpan mode pilihan pengguna dan terapkan ke hwmon")
+    p_mode = sub.add_parser("set-mode", help="Save user mode and apply the resolved curve to hwmon")
     p_mode.add_argument("mode", choices=USER_MODES)
 
-    sub.add_parser("sync", help="Deteksi ulang hwmon dan terapkan ulang mode tersimpan")
+    sub.add_parser("sync", help="Re-detect hwmon and reapply the saved mode")
 
-    p_status = sub.add_parser("status", help="Cetak status JSON saat ini")
+    p_status = sub.add_parser("status", help="Print current status as JSON")
     p_status.add_argument(
         "--with-curves",
         action="store_true",
-        help="Sertakan tabel lengkap 4 kurva di output JSON",
+        help="Include full 4-profile curve tables in JSON output",
     )
 
-    sub.add_parser("reset", help="Kembalikan ke kurva pabrik dan hapus konfigurasi aktif")
+    sub.add_parser("reset", help="Restore factory curves and remove active custom config")
 
-    p_watch = sub.add_parser("watch", help="Pantau perubahan Power Mode & drift hwmon")
+    p_watch = sub.add_parser("watch", help="Watch Power Mode changes and hwmon drift")
     p_watch.add_argument("--debounce", type=float, default=0.5)
     p_watch.add_argument("--poll-interval", type=float, default=2.0)
 
@@ -93,7 +93,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"ERROR: Gagal I/O sistem: {exc}", file=sys.stderr)
+        print(f"ERROR: System I/O failure: {exc}", file=sys.stderr)
         return 3
 
     return 1

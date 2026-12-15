@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=ROG Fan Curve Switcher
-Comment=Atur profil kipas Factory Default, Auto Power Mode, Quiet, Balanced, atau Performance
+Comment=Switch between Factory Default, Auto Power Mode, Quiet, Balanced, and Performance fan curves
 Exec=/usr/local/bin/rog-fan-switcher
 Icon=/opt/asus-fan-ctl/assets/asus-rog.png
 Terminal=false
 StartupNotify=true
 Categories=System;Settings;
-Keywords=asus;rog;zephyrus;fan;kipas;cooling;
+Keywords=asus;rog;zephyrus;fan;cooling;thermal;curve;

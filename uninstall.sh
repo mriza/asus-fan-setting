@@ -7,12 +7,12 @@ if [[ $EUID -ne 0 ]]; then
     exec sudo bash "$0" "$@"
 fi
 
-echo "==> Mengembalikan kurva kipas ke Factory Default sebelum menghapus..."
+echo "==> Restoring fan curves to Factory Default before uninstalling..."
 if [[ -x /usr/local/bin/asus-fan-ctl ]]; then
     /usr/local/bin/asus-fan-ctl reset || true
 fi
 
-echo "==> Menghentikan service dan menghapus file terpasang..."
+echo "==> Stopping services and removing installed files..."
 for unit in \
     asus-fan-boot.service \
     asus-fan-wake.service \
@@ -39,4 +39,4 @@ rm -rf /var/lib/asus-fan-ctl
 update-desktop-database /usr/share/applications &>/dev/null || true
 update-desktop-database /usr/local/share/applications &>/dev/null || true
 
-echo "Uninstall selesai. Kurva kipas telah dikembalikan ke bawaan pabrik."
+echo "Uninstall complete. Fan curves have been restored to factory defaults."

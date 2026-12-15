@@ -49,7 +49,7 @@ MUTATIONS: tuple[MutationSpec, ...] = (
         defect_id="setup-silent-noop-when-initialized",
         property_id="strict-preconditions",
         rel_file="asus_fan/controller.py",
-        target='                raise AlreadyInitializedError(\n                    "Profil kipas sudah di-setup. Jalankan \'reset\' terlebih dahulu jika ingin setup ulang."\n                )',
+        target='                raise AlreadyInitializedError(\n                    "Fan profiles are already initialized. Run \'reset\' first to set up again."\n                )',
         replacement='                return {"ok": True, "action": "setup", "mode": "factory"}',
         save_red=True,
     ),
