@@ -15,7 +15,11 @@ CPU & GPU custom fan curve controller for **ASUS ROG Zephyrus G14 Gen 1 (`GA401I
    - `factory` — restores the factory curves (`pwm*_enable = 2`).
    - `auto` — follows the system Power Mode (*strictly read-only*): KDE **Power Save** (`power-saver`/`quiet`) → `quiet`, `balanced` → `balanced`, `performance` → `performance`.
    - `quiet`, `balanced`, `performance` — locks the fan curve manually without changing or forcing the system Power Mode.
-4. **Full Persistence:**
+4. **Live CPU & GPU Telemetry (`asus-fan-ctl status` & GUI):**
+   - Reads CPU temperature (`k10temp`/`coretemp`/`acpitz`), iGPU temperature (`amdgpu`/`i915`/`xe`), and CPU/GPU fan RPM (`asus` hwmon) directly from sysfs.
+   - Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when suspended on battery so it never wakes the discrete GPU.
+   - The `rog-fan-switcher` window auto-refreshes live temperatures and fan speeds every **2 seconds** while open.
+5. **Full Persistence:**
    - `asus-fan-boot.service` (reapplies on boot/reboot)
    - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate)
    - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & `pwm*_enable` drift with a `0.5s` debounce)

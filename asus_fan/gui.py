@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -89,6 +89,7 @@ class FanSwitcherWindow(QWidget):
         self,
         cmd_runner: Callable[[list[str], bool], tuple[int, str, str]] | None = None,
         confirm_fn: Callable[[QWidget, str, str], bool] | None = None,
+        poll_interval_ms: int = 2000,
     ) -> None:
         super().__init__()
         self._run_cmd = cmd_runner or default_cmd_runner
@@ -104,6 +105,11 @@ class FanSwitcherWindow(QWidget):
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.close)
         self.refresh_status()
+
+        self._telemetry_timer = QTimer(self)
+        self._telemetry_timer.timeout.connect(self.refresh_telemetry)
+        if poll_interval_ms > 0:
+            self._telemetry_timer.start(poll_interval_ms)
 
     def _build_menu(self) -> None:
         self._menubar = QMenuBar(self)
@@ -132,6 +138,14 @@ class FanSwitcherWindow(QWidget):
         self.lbl_active_info = QLabel("Active Curve: -")
         self.lbl_active_info.setStyleSheet("font-size: 12px; font-weight: 600;")
         layout.addWidget(self.lbl_active_info)
+
+        self.lbl_cpu_telemetry = QLabel("CPU: N/A  |  - RPM")
+        self.lbl_cpu_telemetry.setStyleSheet("font-size: 12px;")
+        layout.addWidget(self.lbl_cpu_telemetry)
+
+        self.lbl_gpu_telemetry = QLabel("GPU: N/A  |  - RPM")
+        self.lbl_gpu_telemetry.setStyleSheet("font-size: 12px;")
+        layout.addWidget(self.lbl_gpu_telemetry)
 
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
@@ -232,24 +246,9 @@ class FanSwitcherWindow(QWidget):
             return
 
         self._status_data = data
-        hwmon_path = data.get("hwmon_path") or f"not detected ({data.get('hwmon_error', '')})"
-        self.lbl_hwmon.setText(f"hwmon: {hwmon_path}")
-
-        sys_mode = data.get("system_power_mode", "balanced")
-        self.lbl_power_mode.setText(
-            f"Power Mode: {display_power_mode_label(sys_mode)} (system, read-only)"
-        )
-
-        rpm = data.get("fan_rpm") or {}
-        cpu_rpm = f"{rpm['cpu']} RPM" if rpm.get("cpu") is not None else "- RPM"
-        gpu_rpm = f"{rpm['gpu']} RPM" if rpm.get("gpu") is not None else "- RPM"
+        self._update_live_labels(data)
 
         initialized = bool(data.get("initialized"))
-        eff = data.get("effective_profile") or "-"
-        self.lbl_active_info.setText(
-            f"Active Curve: {eff}  |  CPU: {cpu_rpm} · GPU: {gpu_rpm}"
-        )
-
         self._apply_ui_visibility(initialized=initialized)
 
         if initialized:
@@ -269,6 +268,63 @@ class FanSwitcherWindow(QWidget):
             )
 
         self.adjustSize()
+
+    @staticmethod
+    def _format_gpu_temp(temps: dict) -> str:
+        dgpu_c = temps.get("dgpu_c")
+        igpu_c = temps.get("igpu_c")
+        dgpu_state = temps.get("dgpu_state")
+
+        if dgpu_c is not None and igpu_c is not None:
+            return f"{dgpu_c:.1f}°C (dGPU) · iGPU {igpu_c:.1f}°C"
+        if dgpu_c is not None:
+            return f"{dgpu_c:.1f}°C (dGPU)"
+        if dgpu_state == "suspended" and igpu_c is not None:
+            return f"Sleeping (iGPU {igpu_c:.1f}°C)"
+        if dgpu_state == "suspended":
+            return "Sleeping"
+        if igpu_c is not None:
+            return f"{igpu_c:.1f}°C (iGPU)"
+        return "N/A"
+
+    def _update_live_labels(self, data: dict) -> None:
+        hwmon_path = data.get("hwmon_path") or f"not detected ({data.get('hwmon_error', '')})"
+        self.lbl_hwmon.setText(f"hwmon: {hwmon_path}")
+
+        sys_mode = data.get("system_power_mode", "balanced")
+        self.lbl_power_mode.setText(
+            f"Power Mode: {display_power_mode_label(sys_mode)} (system, read-only)"
+        )
+
+        eff = data.get("effective_profile") or "-"
+        self.lbl_active_info.setText(f"Active Curve: {eff}")
+
+        rpm = data.get("fan_rpm") or {}
+        cpu_rpm = f"{rpm['cpu']} RPM" if rpm.get("cpu") is not None else "- RPM"
+        gpu_rpm = f"{rpm['gpu']} RPM" if rpm.get("gpu") is not None else "- RPM"
+
+        temps = data.get("temperatures") or {}
+        cpu_temp = f"{temps['cpu_c']:.1f}°C" if temps.get("cpu_c") is not None else "N/A"
+        gpu_temp = self._format_gpu_temp(temps)
+
+        self.lbl_cpu_telemetry.setText(f"CPU: {cpu_temp}  |  {cpu_rpm}")
+        self.lbl_gpu_telemetry.setText(f"GPU: {gpu_temp}  |  {gpu_rpm}")
+
+    def refresh_telemetry(self) -> None:
+        """Refresh live CPU/GPU temperatures, RPM, and status labels without resetting selections."""
+        rc, out, _ = self._run_cmd(["status"], False)
+        if rc != 0:
+            return
+        try:
+            data = json.loads(out.strip())
+        except json.JSONDecodeError:
+            return
+        self._update_live_labels(data)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if hasattr(self, "_telemetry_timer"):
+            self._telemetry_timer.stop()
+        super().closeEvent(event)
 
     def _apply_ui_visibility(self, initialized: bool) -> None:
         self.btn_setup.setVisible(not initialized)

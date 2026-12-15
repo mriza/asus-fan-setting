@@ -27,6 +27,7 @@ from .hwmon import (
     write_channel_curve,
 )
 from .power_mode import USER_MODES, read_system_power_mode, resolve_target_profile
+from .sensors import read_temperatures
 from .state import StateStore
 
 
@@ -38,11 +39,13 @@ class FanController:
         state_store: StateStore,
         hwmon_discoverer: Callable[[], HwmonDevice] = discover_hwmon,
         power_mode_reader: Callable[[], tuple[str, str]] = read_system_power_mode,
+        temp_reader: Callable[[], dict[str, object]] = read_temperatures,
         dry_run: bool = False,
     ) -> None:
         self.state_store = state_store
         self.hwmon_discoverer = hwmon_discoverer
         self.power_mode_reader = power_mode_reader
+        self.temp_reader = temp_reader
         self.dry_run = bool(dry_run)
 
     def _apply_profile_to_device(
@@ -228,6 +231,7 @@ class FanController:
             "rpm_hwmon_path": rpm_hwmon_path,
             "temp_scale": temp_scale,
             "fan_rpm": fan_rpm,
+            "temperatures": self.temp_reader(),
             "user_mode": user_mode,
             "system_power_mode": sys_mode,
             "system_power_mode_source": sys_source,

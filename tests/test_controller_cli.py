@@ -76,6 +76,10 @@ class TestControllerAndCli(unittest.TestCase):
         self.assertFalse(st["initialized"])
         self.assertEqual(st["hwmon_path"], str(self.hw_curve))
         self.assertEqual(st["fan_rpm"], {"cpu": 2500, "gpu": 2800})
+        self.assertEqual(
+            set(st["temperatures"].keys()),
+            {"cpu_c", "igpu_c", "dgpu_c", "dgpu_state"},
+        )
 
         sync_res = ctl.sync()
         self.assertEqual(sync_res["status"], "skipped_uninitialized")

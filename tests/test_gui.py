@@ -47,11 +47,33 @@ class TestGui(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.state_dir = self.root / "state"
         self.hw_curve, self.hw_rpm, self.profile_file = make_fake_sysfs(self.root)
+        self.sensor_hwmon = self.root / "sensor_hwmon"
+        self.sensor_hwmon.mkdir()
+        k10 = self.sensor_hwmon / "hwmon6"
+        k10.mkdir()
+        (k10 / "name").write_text("k10temp\n", encoding="utf-8")
+        (k10 / "temp1_label").write_text("Tctl\n", encoding="utf-8")
+        (k10 / "temp1_input").write_text("54900\n", encoding="utf-8")
+        amdgpu = self.sensor_hwmon / "hwmon5"
+        amdgpu.mkdir()
+        (amdgpu / "name").write_text("amdgpu\n", encoding="utf-8")
+        (amdgpu / "temp1_label").write_text("edge\n", encoding="utf-8")
+        (amdgpu / "temp1_input").write_text("46000\n", encoding="utf-8")
+
+        self.pci_root = self.root / "pci"
+        gpu_dev = self.pci_root / "0000:01:00.0"
+        (gpu_dev / "power").mkdir(parents=True)
+        (gpu_dev / "vendor").write_text("0x10de\n", encoding="utf-8")
+        (gpu_dev / "class").write_text("0x030000\n", encoding="utf-8")
+        (gpu_dev / "power" / "runtime_status").write_text("suspended\n", encoding="utf-8")
+
         self.env = {
             "ASUS_FAN_HWMON_DIR": str(self.hw_curve),
             "ASUS_FAN_RPM_HWMON_DIR": str(self.hw_rpm),
             "ASUS_FAN_PLATFORM_PROFILE_FILE": str(self.profile_file),
             "ASUS_FAN_STATE_DIR": str(self.state_dir),
+            "ASUS_FAN_SENSOR_HWMON_ROOT": str(self.sensor_hwmon),
+            "ASUS_FAN_PCI_ROOT": str(self.pci_root),
         }
         self.runner = InProcessCliRunner(self.env)
 
@@ -94,8 +116,11 @@ class TestGui(unittest.TestCase):
         win = FanSwitcherWindow(cmd_runner=self.runner, confirm_fn=lambda *_: True)
         self.assertIn(str(self.hw_curve), win.lbl_hwmon.text())
         self.assertIn("Power Save (quiet)", win.lbl_power_mode.text())
-        self.assertIn("2500 RPM", win.lbl_active_info.text())
-        self.assertIn("2800 RPM", win.lbl_active_info.text())
+        self.assertIn("54.9°C", win.lbl_cpu_telemetry.text())
+        self.assertIn("2500 RPM", win.lbl_cpu_telemetry.text())
+        self.assertIn("Sleeping", win.lbl_gpu_telemetry.text())
+        self.assertIn("46.0°C", win.lbl_gpu_telemetry.text())
+        self.assertIn("2800 RPM", win.lbl_gpu_telemetry.text())
         self.assertTrue(win.rb_auto.isChecked())
         win.close()
 
@@ -138,6 +163,56 @@ class TestGui(unittest.TestCase):
         win = FanSwitcherWindow(cmd_runner=self.runner, confirm_fn=lambda *_: True)
         self.assertFalse(win.windowIcon().isNull())
         win.close()
+
+    def test_telemetry_displays_dgpu_active_and_sleeping_and_preserves_radio_selection(self) -> None:
+        import json
+
+        self.runner(["setup"])
+        payloads = [
+            json.dumps({
+                "initialized": True,
+                "hwmon_path": str(self.hw_curve),
+                "system_power_mode": "balanced",
+                "effective_profile": "factory",
+                "user_mode": "factory",
+                "fan_rpm": {"cpu": 2500, "gpu": 2800},
+                "temperatures": {"cpu_c": 54.9, "igpu_c": 46.0, "dgpu_c": None, "dgpu_state": "suspended"},
+                "curves": {
+                    "factory": {"pwm1": [{"temp_c": 30, "pct": 20}] * 8, "pwm2": [{"temp_c": 30, "pct": 20}] * 8},
+                    "performance": {"pwm1": [{"temp_c": 82, "pct": 100}] * 8, "pwm2": [{"temp_c": 82, "pct": 100}] * 8},
+                },
+            }),
+            json.dumps({
+                "initialized": True,
+                "hwmon_path": str(self.hw_curve),
+                "system_power_mode": "performance",
+                "effective_profile": "factory",
+                "user_mode": "factory",
+                "fan_rpm": {"cpu": 4200, "gpu": 4500},
+                "temperatures": {"cpu_c": 71.2, "igpu_c": 52.0, "dgpu_c": 63.5, "dgpu_state": "active"},
+            }),
+        ]
+
+        def fake_runner(args: list[str], use_sudo: bool = False) -> tuple[int, str, str]:
+            return 0, payloads.pop(0), ""
+
+        win = FanSwitcherWindow(cmd_runner=fake_runner, confirm_fn=lambda *_: True, poll_interval_ms=2000)
+        self.assertTrue(win._telemetry_timer.isActive())
+        self.assertIn("Sleeping", win.lbl_gpu_telemetry.text())
+
+        # User selects performance radio without clicking Apply yet
+        win.rb_performance.setChecked(True)
+        win.refresh_telemetry()
+
+        # Telemetry updates live without resetting the user's unapplied radio choice
+        self.assertTrue(win.rb_performance.isChecked())
+        self.assertIn("71.2°C", win.lbl_cpu_telemetry.text())
+        self.assertIn("4200 RPM", win.lbl_cpu_telemetry.text())
+        self.assertIn("63.5°C (dGPU)", win.lbl_gpu_telemetry.text())
+        self.assertIn("4500 RPM", win.lbl_gpu_telemetry.text())
+
+        win.close()
+        self.assertFalse(win._telemetry_timer.isActive())
 
 
 if __name__ == "__main__":
