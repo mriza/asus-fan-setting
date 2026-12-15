@@ -1,0 +1,103 @@
+"""CLI entry point for asus-fan-ctl."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Sequence
+
+from . import AsusFanError
+from .controller import FanController
+from .power_mode import USER_MODES
+from .state import DEFAULT_STATE_DIR, StateStore
+
+
+def build_controller(dry_run: bool = False) -> FanController:
+    state_dir = os.environ.get("ASUS_FAN_STATE_DIR", "").strip() or str(DEFAULT_STATE_DIR)
+    env_dry = os.environ.get("ASUS_FAN_DRY_RUN", "0").strip() == "1"
+    return FanController(
+        state_store=StateStore(state_dir),
+        dry_run=bool(dry_run or env_dry),
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="asus-fan-ctl",
+        description="Pengatur kurva kipas ASUS ROG Zephyrus G14 (asus_custom_fan_curve)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Jangan menulis ke sysfs hwmon atau berkas state",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("setup", help="Tangkap kurva pabrik dan buat profil Quiet/Balanced/Performance")
+
+    p_mode = sub.add_parser("set-mode", help="Simpan mode pilihan pengguna dan terapkan ke hwmon")
+    p_mode.add_argument("mode", choices=USER_MODES)
+
+    sub.add_parser("sync", help="Deteksi ulang hwmon dan terapkan ulang mode tersimpan")
+
+    p_status = sub.add_parser("status", help="Cetak status JSON saat ini")
+    p_status.add_argument(
+        "--with-curves",
+        action="store_true",
+        help="Sertakan tabel lengkap 4 kurva di output JSON",
+    )
+
+    sub.add_parser("reset", help="Kembalikan ke kurva pabrik dan hapus konfigurasi aktif")
+
+    p_watch = sub.add_parser("watch", help="Pantau perubahan Power Mode & drift hwmon")
+    p_watch.add_argument("--debounce", type=float, default=0.5)
+    p_watch.add_argument("--poll-interval", type=float, default=2.0)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    controller = build_controller(dry_run=args.dry_run)
+
+    try:
+        if args.command == "setup":
+            print(json.dumps(controller.setup()))
+            return 0
+        if args.command == "set-mode":
+            print(json.dumps(controller.set_mode(args.mode)))
+            return 0
+        if args.command == "sync":
+            print(json.dumps(controller.sync()))
+            return 0
+        if args.command == "status":
+            print(json.dumps(controller.status(with_curves=args.with_curves)))
+            return 0
+        if args.command == "reset":
+            print(json.dumps(controller.reset()))
+            return 0
+        if args.command == "watch":
+            from .watcher import FanWatcher
+
+            watcher = FanWatcher(
+                controller=controller,
+                debounce_sec=args.debounce,
+                poll_interval_sec=args.poll_interval,
+            )
+            watcher.run()
+            return 0
+    except AsusFanError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"ERROR: Gagal I/O sistem: {exc}", file=sys.stderr)
+        return 3
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
