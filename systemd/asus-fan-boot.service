@@ -1,0 +1,12 @@
+[Unit]
+Description=ASUS Fan Curve Sync on Boot
+After=multi-user.target tuned.service tuned-ppd.service power-profiles-daemon.service
+Wants=tuned.service power-profiles-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/asus-fan-ctl sync
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

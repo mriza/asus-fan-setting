@@ -1,0 +1,13 @@
+[Unit]
+Description=ASUS Fan Curve Power Mode & Drift Watcher
+After=multi-user.target dbus.service tuned.service tuned-ppd.service power-profiles-daemon.service
+Wants=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/asus-fan-ctl watch
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

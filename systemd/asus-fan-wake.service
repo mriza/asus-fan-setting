@@ -1,0 +1,10 @@
+[Unit]
+Description=ASUS Fan Curve Reapply on Wake from Sleep
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/asus-fan-ctl sync
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
