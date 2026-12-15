@@ -2,6 +2,8 @@
 
 Dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utility for **ASUS ROG Zephyrus G14 Gen 1 (`GA401IV`, AMD Ryzen 9 4900HS)** on Linux (`asus-nb-wmi` / `asus_custom_fan_curve`), built with a PySide6 desktop GUI, systemd persistence, and `100x` formal property verification.
 
+![ASUS Fan Curve Switcher GUI](assets/screenshot.png)
+
 ## Key Features
 
 1. **Dynamic `hwmon` detection** — automatically locates the `/sys/class/hwmon/hwmon*` directory with `name=asus_custom_fan_curve` (and the companion `name=asus` RPM sensor when available) on every run, including automatic temperature scale detection (`°C` vs `m°C`).
