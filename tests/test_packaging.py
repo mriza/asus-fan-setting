@@ -66,6 +66,19 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("visudo -cf /etc/sudoers.d/asus-fan-ctl", install_text)
         self.assertIn("NOPASSWD: /usr/local/bin/asus-fan-ctl", install_text)
 
+    def test_install_sh_cleans_legacy_v1_artifacts(self) -> None:
+        install_text = (ROOT / "install.sh").read_text(encoding="utf-8")
+        for legacy_path in (
+            '"$OPT_DIR/asus-fan-ctl"',
+            '"$OPT_DIR/asus-fan-service"',
+            '"$OPT_DIR/rog-fan-switcher.py"',
+            '"$OPT_DIR/asus-fan-service.service"',
+            '"$OPT_DIR/asus-fan-wake.service"',
+            "/usr/local/bin/asus-fan-service",
+            "/usr/local/bin/asus-fan-watcher",
+        ):
+            self.assertIn(legacy_path, install_text)
+
     def test_uninstall_sh_restores_and_cleans_legacy_and_new_units(self) -> None:
         uninstall_text = (ROOT / "uninstall.sh").read_text(encoding="utf-8")
         self.assertIn("/usr/local/bin/asus-fan-ctl reset || true", uninstall_text)

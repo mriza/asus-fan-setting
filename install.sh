@@ -24,6 +24,11 @@ fi
 echo "==> 2. Memasang paket dan skrip ke ${OPT_DIR}/..."
 mkdir -p "$OPT_DIR/asus_fan" "$OPT_DIR/bin" "$OPT_DIR/systemd" "$OPT_DIR/desktop"
 rm -rf "$OPT_DIR/asus_fan/"*
+rm -f "$OPT_DIR/asus-fan-ctl" \
+      "$OPT_DIR/asus-fan-service" \
+      "$OPT_DIR/rog-fan-switcher.py" \
+      "$OPT_DIR/asus-fan-service.service" \
+      "$OPT_DIR/asus-fan-wake.service"
 cp -a "${SCRIPT_DIR}/asus_fan/"*.py "$OPT_DIR/asus_fan/"
 install -m 0755 "${SCRIPT_DIR}/bin/asus-fan-ctl" "$OPT_DIR/bin/asus-fan-ctl"
 install -m 0755 "${SCRIPT_DIR}/bin/rog-fan-switcher" "$OPT_DIR/bin/rog-fan-switcher"
@@ -33,6 +38,7 @@ install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-watch.service" "$OPT_DIR/systemd
 install -m 0644 "${SCRIPT_DIR}/desktop/rog-fan-switcher.desktop" "$OPT_DIR/desktop/rog-fan-switcher.desktop"
 
 echo "==> 3. Membuat symlink eksekutabel ke /usr/local/bin/..."
+rm -f /usr/local/bin/asus-fan-service /usr/local/bin/asus-fan-watcher
 ln -sf "$OPT_DIR/bin/asus-fan-ctl" /usr/local/bin/asus-fan-ctl
 ln -sf "$OPT_DIR/bin/rog-fan-switcher" /usr/local/bin/rog-fan-switcher
 
