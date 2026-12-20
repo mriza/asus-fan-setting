@@ -1,4 +1,4 @@
-"""ASUS ROG Zephyrus G14 custom fan curve controller package."""
+"""ASUS laptop custom fan curve controller package (asus-nb-wmi / asus_custom_fan_curve)."""
 
 __version__ = "2.0.0"
 

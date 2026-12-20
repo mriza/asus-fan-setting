@@ -1,7 +1,7 @@
-# Design Specification: `asus-fan-setting` (ASUS ROG Zephyrus G14 Fan Control)
+# Design Specification: `asus-fan-setting` (Universal ASUS Laptop Fan Control)
 
-- **Date:** 2026-12-15
-- **Primary Hardware Target:** ASUS ROG Zephyrus G14 Gen 1 (`GA401IV`, AMD Ryzen 9 4900HS + RTX 2060 Max-Q), Linux `asus-nb-wmi` / `asus_custom_fan_curve` (Fedora + KDE Plasma + `tuned-adm`/`tuned-ppd`)
+- **Date:** 2026-12-15 (updated 2026-12-21 for universal 1/2/3-fan ASUS support)
+- **Target Hardware:** ASUS laptops on Linux supporting `asus-nb-wmi` / `asus_custom_fan_curve` (ZenBook, VivoBook, TUF, ProArt, and ROG; 1, 2, or 3 fan channels; reference test machine: ROG Zephyrus G14 `GA401IV`, AMD Ryzen 9 4900HS + RTX 2060 Max-Q, Fedora + KDE Plasma)
 - **Methodology:** `obra/superpowers` (brainstorm → design → plan → TDD → review) + `DeadInternetStudios/100x-engineer-skill` (6 verification properties + mutation/red-proof + `verify/ledger.tsv`)
 
 ---
@@ -17,7 +17,7 @@ This application is redesigned from scratch around a **clear, transparent, safe,
 ## 2. Goals, Non-Goals, and Anti-Goals
 
 ### Goals
-1. **Dynamic `hwmon` detection:** During initial Setup and on every read/write/sync operation, detect the `hwmon` directory where `name == "asus_custom_fan_curve"` with 8 curve points for `pwm1` (CPU) and `pwm2` (GPU).
+1. **Dynamic `hwmon` & multi-fan detection:** During initial Setup and on every read/write/sync operation, detect the `hwmon` directory where `name == "asus_custom_fan_curve"` and discover all complete `pwm<N>` curve channels (1, 2, or 3 fans with 8 curve points each).
 2. **4 Curve Profiles (CPU & GPU):**
    - `factory` (**Factory Default**): copied verbatim from `hwmon` on initial Setup.
    - `quiet` (**Quiet**): quiet and battery-friendly, with safe high-temperature ramp-up.
@@ -27,7 +27,7 @@ This application is redesigned from scratch around a **clear, transparent, safe,
    - `factory`: restores factory curves (`pwm*_enable = 2`).
    - `auto` (**Auto — Follow System Power Mode**): reads system Power Mode and applies the matching fan curve (KDE **Power Save** / `power-saver` / `quiet` → `quiet`, `balanced` → `balanced`, `performance` → `performance`).
    - `quiet`, `balanced`, `performance`: manually locks the fan curve to the selected profile without changing system Power Mode.
-4. **CLI + Lightweight GUI:** One backend CLI (`asus-fan-ctl`) as the single source of truth, plus a PySide6 desktop window (`rog-fan-switcher`).
+4. **CLI + Lightweight GUI:** One backend CLI (`asus-fan-ctl`) as the single source of truth, plus a PySide6 desktop window (`asus-fan-switcher`).
 5. **Full Persistence:** User choice persists across **boot**, **reboot**, **wake from sleep**, and **real-time system Power Mode changes**.
 6. **Rigorous Verification:** TDD (`python3 -m unittest` covering backend, watcher, and offscreen GUI) + `100x`-style explicit-state property checker (6 property kinds + mutation/red-run evidence + `verify/ledger.tsv`).
 
@@ -62,7 +62,7 @@ Observed directly on the target machine (`ROG Zephyrus G14 GA401IV`, kernel `7.2
 - **Power Mode Sources (Read-Only):**
   - Primary: `/sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-*/profile` (fallback `/sys/firmware/acpi/platform_profile`).
   - Secondary (fallback if sysfs unavailable): `tuned-adm active` or `powerprofilesctl get`.
-- **Install layout:** `/opt/asus-fan-ctl/`, executable symlinks in `/usr/local/bin/`, systemd unit symlinks in `/etc/systemd/system/`, state in `/var/lib/asus-fan-ctl/`, GUI privilege config in `/etc/sudoers.d/asus-fan-ctl` (`0440`, validated via `visudo -cf`), systemwide desktop shortcut symlink in `/usr/share/applications/rog-fan-switcher.desktop`, bundled 128×128 PNG icon at `/opt/asus-fan-ctl/assets/asus-rog.png`.
+- **Install layout:** `/opt/asus-fan-ctl/`, executable symlinks in `/usr/local/bin/`, systemd unit symlinks in `/etc/systemd/system/`, state in `/var/lib/asus-fan-ctl/`, GUI privilege config in `/etc/sudoers.d/asus-fan-ctl` (`0440`, validated via `visudo -cf`), systemwide desktop shortcut symlink in `/usr/share/applications/asus-fan-switcher.desktop`, bundled 128×128 PNG icon at `/opt/asus-fan-ctl/assets/asus-rog.png`.
 
 ---
 
@@ -91,18 +91,18 @@ asus-fan-setting/
 │   ├── controller.py   # Orchestrates setup, set_mode, sync, status, reset
 │   ├── watcher.py      # Debounced D-Bus + sysfs poll watcher
 │   ├── cli.py          # CLI entry point: asus-fan-ctl
-│   └── gui.py          # PySide6 GUI entry point: rog-fan-switcher
+│   └── gui.py          # PySide6 GUI entry point: asus-fan-switcher
 ├── assets/
-│   └── asus-rog.png    # Bundled 128x128 custom ROG PNG icon
+│   └── asus-rog.png    # Bundled 128x128 custom PNG icon
 ├── bin/
 │   ├── asus-fan-ctl        # Executable wrapper -> python3 -m asus_fan.cli
-│   └── rog-fan-switcher    # Executable wrapper -> python3 -m asus_fan.gui
+│   └── asus-fan-switcher   # Executable wrapper -> python3 -m asus_fan.gui
 ├── systemd/
 │   ├── asus-fan-boot.service
 │   ├── asus-fan-wake.service
 │   └── asus-fan-watch.service
 ├── desktop/
-│   └── rog-fan-switcher.desktop
+│   └── asus-fan-switcher.desktop
 ├── install.sh
 ├── uninstall.sh
 ├── tests/              # Unit & integration tests (python3 -m unittest)
@@ -168,7 +168,7 @@ Stored in `/opt/asus-fan-ctl/systemd/` and symlinked into `/etc/systemd/system/`
 2. `asus-fan-wake.service` (`oneshot`, `After`/`WantedBy` `suspend`/`hibernate`/`hybrid-sleep`/`suspend-then-hibernate`)
 3. `asus-fan-watch.service` (`simple`, `Restart=on-failure`)
 
-### 5.6 GUI (`rog-fan-switcher`, PySide6)
+### 5.6 GUI (`asus-fan-switcher`, PySide6)
 
 - Calls `asus-fan-ctl status --with-curves` on open and refresh (re-detecting `hwmon`).
 - When `UNINITIALIZED`: shows **Setup Fan Profiles** button, hides mode radios and Apply button, disables `Tools > Reset to Factory Default`.

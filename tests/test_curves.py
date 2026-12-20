@@ -114,6 +114,20 @@ class TestCurves(unittest.TestCase):
                 self.assertGreaterEqual(pwm, interpolate_pwm(hot_factory[ch], t))
                 self.assertGreaterEqual(pwm, interpolate_pwm(bal, t))
 
+    def test_generate_custom_profiles_single_and_three_fans(self) -> None:
+        base_fac = [(20, 28), (48, 40), (51, 48), (54, 58), (57, 71), (61, 102), (65, 119), (98, 135)]
+        one_fan = generate_custom_profiles({"pwm1": base_fac})
+        for prof in ("quiet", "balanced", "performance"):
+            self.assertEqual(list(one_fan[prof].keys()), ["pwm1"])
+
+        three_fan = generate_custom_profiles({"pwm1": base_fac, "pwm2": base_fac, "pwm3": base_fac})
+        for prof in ("quiet", "balanced", "performance"):
+            self.assertEqual(list(three_fan[prof].keys()), ["pwm1", "pwm2", "pwm3"])
+            validate_curve(three_fan[prof]["pwm3"])
+
+        with self.assertRaises(InvalidCurveError):
+            generate_custom_profiles({})
+
 
 if __name__ == "__main__":
     unittest.main()

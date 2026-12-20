@@ -214,6 +214,39 @@ class TestGui(unittest.TestCase):
         win.close()
         self.assertFalse(win._telemetry_timer.isActive())
 
+    def test_dynamic_curve_columns_and_mnemonic_escape(self) -> None:
+        import json
+
+        for label, channels, rpm_map, expected_cols in (
+            ("one", ["pwm1"], {"cpu": 2100, "gpu": None}, 2),
+            ("three", ["pwm1", "pwm2", "pwm3"], {"cpu": 2500, "gpu": 2800, "mid": 1800}, 4),
+        ):
+            curve_map = {
+                ch: [{"temp_c": 30 + i * 5, "pct": 20 + i * 10} for i in range(8)]
+                for ch in channels
+            }
+            payload = json.dumps({
+                "initialized": True,
+                "hwmon_path": str(self.hw_curve),
+                "system_power_mode": "balanced",
+                "effective_profile": "balanced",
+                "user_mode": "balanced",
+                "channels": channels,
+                "fan_rpm": rpm_map,
+                "temperatures": {"cpu_c": 50.0, "igpu_c": 45.0, "dgpu_c": None, "dgpu_state": "unavailable"},
+                "curves": {"balanced": curve_map},
+            })
+            win = FanSwitcherWindow(
+                cmd_runner=lambda *_, p=payload: (0, p, ""),
+                confirm_fn=lambda *_: True,
+                poll_interval_ms=0,
+            )
+            self.assertEqual(win.tbl_curve.columnCount(), expected_cols, msg=f"Failed for {label}")
+            self.assertIn("cool && smooth", win.rb_balanced.text())
+            if label == "three":
+                self.assertIn("Mid: 1800 RPM", win.lbl_gpu_telemetry.text())
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

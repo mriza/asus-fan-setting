@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -13,10 +14,18 @@ from typing import Iterator, Mapping, Sequence
 
 from . import InvalidCurveError, InvalidModeError
 from .curves import CUSTOM_PROFILE_NAMES, validate_curve
-from .hwmon import CHANNELS
+from .hwmon import sort_channel_names
 from .power_mode import USER_MODES
 
 DEFAULT_STATE_DIR = Path("/var/lib/asus-fan-ctl")
+_PWM_KEY_RE = re.compile(r"^pwm(\d+)$")
+
+
+def _extract_channel_keys(mapping: Mapping[str, object]) -> tuple[str, ...]:
+    keys = [key for key in mapping if _PWM_KEY_RE.match(key)]
+    if not keys:
+        raise InvalidCurveError("No pwm<N> curve channels found in state data")
+    return sort_channel_names(keys)
 
 
 def _utc_now_iso() -> str:
@@ -118,23 +127,25 @@ class StateStore:
     ) -> dict:
         if temp_scale not in (1, 1000):
             raise ValueError(f"Invalid temp_scale: {temp_scale!r}")
-        payload = {
+        ch_keys = _extract_channel_keys(curves)
+        payload: dict[str, object] = {
             "version": 1,
             "captured_at": _utc_now_iso(),
             "temp_scale": int(temp_scale),
             "system_power_mode_at_capture": str(system_power_mode),
-            "pwm1": _serialize_points(curves["pwm1"]),
-            "pwm2": _serialize_points(curves["pwm2"]),
+            "channels": list(ch_keys),
         }
+        for ch in ch_keys:
+            payload[ch] = _serialize_points(curves[ch])
         _atomic_write_json(self.factory_file, payload)
         return self.load_factory_default()
 
     def load_factory_default(self) -> dict:
         data = _read_json(self.factory_file)
-        for ch in CHANNELS:
-            if ch not in data:
-                raise InvalidCurveError(f"Berkas factory_default kekurangan channel {ch}")
+        ch_keys = _extract_channel_keys(data)
+        for ch in ch_keys:
             data[ch] = validate_curve(data[ch])
+        data["channels"] = list(ch_keys)
         return data
 
     def save_profiles(
@@ -142,15 +153,24 @@ class StateStore:
         profiles: Mapping[str, Mapping[str, Sequence[Sequence[int]]]],
     ) -> dict:
         serialized_profiles: dict[str, dict[str, list[list[int]]]] = {}
+        expected_channels: tuple[str, ...] | None = None
         for name in CUSTOM_PROFILE_NAMES:
             if name not in profiles:
                 raise InvalidCurveError(f"Missing profile '{name}'")
+            ch_keys = _extract_channel_keys(profiles[name])
+            if expected_channels is None:
+                expected_channels = ch_keys
+            elif ch_keys != expected_channels:
+                raise InvalidCurveError(
+                    f"Channel mismatch in profile '{name}': {ch_keys} != {expected_channels}"
+                )
             serialized_profiles[name] = {
-                ch: _serialize_points(profiles[name][ch]) for ch in CHANNELS
+                ch: _serialize_points(profiles[name][ch]) for ch in ch_keys
             }
         payload = {
             "version": 1,
             "generated_at": _utc_now_iso(),
+            "channels": list(expected_channels or ()),
             "profiles": serialized_profiles,
         }
         _atomic_write_json(self.profiles_file, payload)
@@ -162,12 +182,21 @@ class StateStore:
         if not isinstance(profiles, dict):
             raise InvalidCurveError("Invalid profiles.json structure")
         validated: dict[str, dict[str, list[tuple[int, int]]]] = {}
+        expected_channels: tuple[str, ...] | None = None
         for name in CUSTOM_PROFILE_NAMES:
             if name not in profiles or not isinstance(profiles[name], dict):
                 raise InvalidCurveError(f"Profile '{name}' missing from profiles.json")
+            ch_keys = _extract_channel_keys(profiles[name])
+            if expected_channels is None:
+                expected_channels = ch_keys
+            elif ch_keys != expected_channels:
+                raise InvalidCurveError(
+                    f"Channel mismatch in profile '{name}': {ch_keys} != {expected_channels}"
+                )
             validated[name] = {
-                ch: validate_curve(profiles[name][ch]) for ch in CHANNELS
+                ch: validate_curve(profiles[name][ch]) for ch in ch_keys
             }
+        data["channels"] = list(expected_channels or ())
         data["profiles"] = validated
         return data
 

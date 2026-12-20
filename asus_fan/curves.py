@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from typing import Mapping, Sequence
 
 from . import InvalidCurveError
-from .hwmon import CHANNELS, POINT_COUNT
+from .hwmon import POINT_COUNT
 
 PROFILE_NAMES: tuple[str, ...] = ("factory", "quiet", "balanced", "performance")
 CUSTOM_PROFILE_NAMES: tuple[str, ...] = ("quiet", "balanced", "performance")
+
+_PWM_NAME_RE = re.compile(r"^pwm(\d+)$")
 
 BASE_CURVES_PCT: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     "quiet": {
@@ -32,6 +35,16 @@ BASE_CURVES_PCT: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
             (85, 78),
             (92, 90),
         ),
+        "pwm3": (
+            (30, 0),
+            (45, 10),
+            (55, 20),
+            (62, 30),
+            (70, 42),
+            (78, 56),
+            (85, 72),
+            (92, 88),
+        ),
     },
     "balanced": {
         "pwm1": (
@@ -52,6 +65,16 @@ BASE_CURVES_PCT: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
             (64, 68),
             (70, 80),
             (78, 92),
+            (85, 100),
+        ),
+        "pwm3": (
+            (30, 18),
+            (45, 26),
+            (52, 36),
+            (58, 48),
+            (64, 62),
+            (70, 76),
+            (78, 88),
             (85, 100),
         ),
     },
@@ -76,8 +99,24 @@ BASE_CURVES_PCT: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
             (78, 98),
             (82, 100),
         ),
+        "pwm3": (
+            (30, 28),
+            (45, 40),
+            (52, 54),
+            (58, 66),
+            (65, 78),
+            (72, 88),
+            (78, 95),
+            (82, 100),
+        ),
     },
 }
+
+
+def base_curve_for_channel(profile: str, channel: str) -> tuple[tuple[int, int], ...]:
+    """Return the base percentage curve for a profile and pwm<N> channel."""
+    profile_map = BASE_CURVES_PCT[profile]
+    return profile_map.get(channel, profile_map["pwm3"])
 
 
 def _is_strict_int(value: object) -> bool:
@@ -166,20 +205,25 @@ def _enforce_monotonic(points: list[tuple[int, int]]) -> list[tuple[int, int]]:
 def generate_custom_profiles(
     factory_curves: Mapping[str, Sequence[tuple[int, int]]],
 ) -> dict[str, dict[str, list[tuple[int, int]]]]:
-    """Generate quiet, balanced, and performance profiles with auto-lift safety floor."""
-    validated_factory: dict[str, list[tuple[int, int]]] = {}
-    for ch in CHANNELS:
-        if ch not in factory_curves:
-            raise InvalidCurveError(f"Missing factory curve for {ch}")
-        validated_factory[ch] = validate_curve(factory_curves[ch])
+    """Generate quiet, balanced, and performance profiles for all detected pwm<N> channels."""
+    channel_keys = sorted(
+        (key for key in factory_curves if _PWM_NAME_RE.match(key)),
+        key=lambda name: int(_PWM_NAME_RE.match(name).group(1)),  # type: ignore[union-attr]
+    )
+    if not channel_keys:
+        raise InvalidCurveError("No pwm<N> factory curves provided")
+
+    validated_factory: dict[str, list[tuple[int, int]]] = {
+        ch: validate_curve(factory_curves[ch]) for ch in channel_keys
+    }
 
     quiet: dict[str, list[tuple[int, int]]] = {}
     balanced: dict[str, list[tuple[int, int]]] = {}
     performance: dict[str, list[tuple[int, int]]] = {}
 
-    for ch in CHANNELS:
+    for ch in channel_keys:
         quiet[ch] = validate_curve(
-            [(t, pct_to_pwm(pct)) for t, pct in BASE_CURVES_PCT["quiet"][ch]]
+            [(t, pct_to_pwm(pct)) for t, pct in base_curve_for_channel("quiet", ch)]
         )
 
         bal_raw = [
@@ -187,10 +231,13 @@ def generate_custom_profiles(
                 t,
                 min(
                     255,
-                    max(pct_to_pwm(pct), interpolate_pwm(validated_factory[ch], t)),
+                    max(
+                        pct_to_pwm(pct),
+                        interpolate_pwm(validated_factory[ch], t),
+                    ),
                 ),
             )
-            for t, pct in BASE_CURVES_PCT["balanced"][ch]
+            for t, pct in base_curve_for_channel("balanced", ch)
         ]
         balanced[ch] = validate_curve(_enforce_monotonic(bal_raw))
 
@@ -206,7 +253,7 @@ def generate_custom_profiles(
                     ),
                 ),
             )
-            for t, pct in BASE_CURVES_PCT["performance"][ch]
+            for t, pct in base_curve_for_channel("performance", ch)
         ]
         performance[ch] = validate_curve(_enforce_monotonic(perf_raw))
 

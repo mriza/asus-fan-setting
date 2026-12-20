@@ -67,9 +67,8 @@ class FanWatcher:
         needs_sync = last_power_mode is not None and cur_mode != last_power_mode
         if not needs_sync:
             device = self.controller.hwmon_discoverer()
-            if (
-                read_enable(device, "pwm1") != expected_enable
-                or read_enable(device, "pwm2") != expected_enable
+            if any(
+                read_enable(device, ch) != expected_enable for ch in device.channels
             ):
                 needs_sync = True
 

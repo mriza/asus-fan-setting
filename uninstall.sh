@@ -28,8 +28,11 @@ systemctl daemon-reload
 rm -f /usr/local/bin/asus-fan-ctl \
       /usr/local/bin/asus-fan-service \
       /usr/local/bin/asus-fan-watcher \
+      /usr/local/bin/asus-fan-switcher \
       /usr/local/bin/rog-fan-switcher \
       /etc/sudoers.d/asus-fan-ctl \
+      /usr/share/applications/asus-fan-switcher.desktop \
+      /usr/local/share/applications/asus-fan-switcher.desktop \
       /usr/share/applications/rog-fan-switcher.desktop \
       /usr/local/share/applications/rog-fan-switcher.desktop
 

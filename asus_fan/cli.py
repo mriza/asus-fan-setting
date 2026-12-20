@@ -26,7 +26,7 @@ def build_controller(dry_run: bool = False) -> FanController:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="asus-fan-ctl",
-        description="ASUS ROG Zephyrus G14 fan curve controller (asus_custom_fan_curve)",
+        description="ASUS laptop custom fan curve controller (asus-nb-wmi / asus_custom_fan_curve)",
     )
     parser.add_argument(
         "--dry-run",

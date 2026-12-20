@@ -1,4 +1,4 @@
-"""PySide6 desktop GUI (rog-fan-switcher) for ASUS Fan Curve Switcher."""
+"""PySide6 desktop GUI (asus-fan-switcher) for ASUS Fan Curve Switcher."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ INSTALLED_ICON_PATH = Path("/opt/asus-fan-ctl/assets/asus-rog.png")
 
 
 def _load_app_icon() -> QIcon:
-    """Load bundled 128x128 ROG PNG icon from repo/opt, falling back to system theme."""
+    """Load bundled 128x128 PNG icon from repo/opt, falling back to system theme."""
     local_icon = Path(__file__).resolve().parent.parent / "assets" / "asus-rog.png"
     for candidate in (local_icon, INSTALLED_ICON_PATH):
         if candidate.is_file():
@@ -170,7 +170,7 @@ class FanSwitcherWindow(QWidget):
             "Auto — Follow system Power Mode (Power Save → Quiet)"
         )
         self.rb_quiet = QRadioButton("Quiet — Manual lock (low noise)")
-        self.rb_balanced = QRadioButton("Balanced — Manual lock (cool & smooth)")
+        self.rb_balanced = QRadioButton("Balanced — Manual lock (cool && smooth)")
         self.rb_performance = QRadioButton(
             "Performance — Manual lock (maximum cooling)"
         )
@@ -308,7 +308,11 @@ class FanSwitcherWindow(QWidget):
         gpu_temp = self._format_gpu_temp(temps)
 
         self.lbl_cpu_telemetry.setText(f"CPU: {cpu_temp}  |  {cpu_rpm}")
-        self.lbl_gpu_telemetry.setText(f"GPU: {gpu_temp}  |  {gpu_rpm}")
+        mid_rpm = rpm.get("mid")
+        gpu_line = f"GPU: {gpu_temp}  |  {gpu_rpm}"
+        if mid_rpm is not None:
+            gpu_line += f"  |  Mid: {mid_rpm} RPM"
+        self.lbl_gpu_telemetry.setText(gpu_line)
 
     def refresh_telemetry(self) -> None:
         """Refresh live CPU/GPU temperatures, RPM, and status labels without resetting selections."""
@@ -339,6 +343,12 @@ class FanSwitcherWindow(QWidget):
         if checked:
             self._update_curve_table()
 
+    @staticmethod
+    def _channel_header(channel: str) -> str:
+        labels = {"pwm1": "CPU", "pwm2": "GPU", "pwm3": "Mid"}
+        name = labels.get(channel, channel.upper())
+        return f"{name} ({channel})"
+
     def _update_curve_table(self) -> None:
         curves = self._status_data.get("curves")
         if not isinstance(curves, dict):
@@ -346,22 +356,35 @@ class FanSwitcherWindow(QWidget):
         selected = self._selected_user_mode()
         sys_mode = self._status_data.get("system_power_mode", "balanced")
         profile_name = resolve_target_profile(selected, sys_mode)
-        self.lbl_preview_title.setText(f"Curve Preview — {profile_name} (CPU / GPU):")
 
         profile_curves = curves.get(profile_name) or {}
-        pwm1 = profile_curves.get("pwm1") or []
-        pwm2 = profile_curves.get("pwm2") or []
-        rows = min(len(pwm1), len(pwm2), 8)
+        channels = list(self._status_data.get("channels") or [])
+        if not channels:
+            channels = list(profile_curves.keys())
+        if not channels:
+            return
+
+        label_summary = " / ".join(
+            {"pwm1": "CPU", "pwm2": "GPU", "pwm3": "Mid"}.get(ch, ch.upper())
+            for ch in channels
+        )
+        self.lbl_preview_title.setText(f"Curve Preview — {profile_name} ({label_summary}):")
+
+        headers = ["Temp", *(self._channel_header(ch) for ch in channels)]
+        self.tbl_curve.setColumnCount(len(headers))
+        self.tbl_curve.setHorizontalHeaderLabels(headers)
+
+        channel_lists = [profile_curves.get(ch) or [] for ch in channels]
+        rows = min(*(len(lst) for lst in channel_lists), 8)
         self.tbl_curve.setRowCount(rows)
         for r in range(rows):
-            t_item = QTableWidgetItem(f"{pwm1[r]['temp_c']}°C")
-            c_item = QTableWidgetItem(f"{pwm1[r]['pct']}%")
-            g_item = QTableWidgetItem(f"{pwm2[r]['pct']}%")
-            for item in (t_item, c_item, g_item):
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            t_item = QTableWidgetItem(f"{channel_lists[0][r]['temp_c']}°C")
+            t_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tbl_curve.setItem(r, 0, t_item)
-            self.tbl_curve.setItem(r, 1, c_item)
-            self.tbl_curve.setItem(r, 2, g_item)
+            for col_idx, lst in enumerate(channel_lists, start=1):
+                item = QTableWidgetItem(f"{lst[r]['pct']}%")
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.tbl_curve.setItem(r, col_idx, item)
 
     def do_setup(self) -> None:
         self.btn_setup.setEnabled(False)

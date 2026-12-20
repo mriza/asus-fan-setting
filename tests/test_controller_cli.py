@@ -243,6 +243,45 @@ class TestControllerAndCli(unittest.TestCase):
         self.assertEqual(after_data["effective_profile"], "balanced")
         self.assertIn("curves", after_data)
 
+    def test_single_fan_and_three_fan_lifecycle(self) -> None:
+        from asus_fan.hwmon import discover_hwmon
+        from asus_fan.power_mode import read_system_power_mode
+
+        for label, chs in (("one", ("pwm1",)), ("three", ("pwm1", "pwm2", "pwm3"))):
+            sub_root = self.root / f"multi_{label}"
+            hw_curve = sub_root / "hwmon8"
+            hw_curve.mkdir(parents=True)
+            (hw_curve / "name").write_text("asus_custom_fan_curve\n", encoding="utf-8")
+            temps = [20, 48, 51, 54, 57, 61, 65, 98]
+            pwms = [28, 40, 48, 58, 71, 102, 119, 135]
+            for ch in chs:
+                for i in range(1, POINT_COUNT + 1):
+                    (hw_curve / f"{ch}_auto_point{i}_temp").write_text(f"{temps[i - 1]}\n", encoding="utf-8")
+                    (hw_curve / f"{ch}_auto_point{i}_pwm").write_text(f"{pwms[i - 1]}\n", encoding="utf-8")
+                (hw_curve / f"{ch}_enable").write_text("2\n", encoding="utf-8")
+            prof_file = sub_root / "platform_profile"
+            prof_file.write_text("balanced\n", encoding="utf-8")
+            env = {
+                "ASUS_FAN_HWMON_DIR": str(hw_curve),
+                "ASUS_FAN_PLATFORM_PROFILE_FILE": str(prof_file),
+            }
+            store = StateStore(sub_root / "state")
+            ctl = FanController(
+                state_store=store,
+                hwmon_discoverer=lambda e=env: discover_hwmon(env=e),
+                power_mode_reader=lambda e=env: read_system_power_mode(env=e),
+            )
+            ctl.setup()
+            ctl.set_mode("performance")
+            st = ctl.status(with_curves=True)
+            self.assertEqual(st["channels"], list(chs))
+            self.assertEqual(set(st["curves"]["performance"].keys()), set(chs))
+            self.assertEqual(set(st["enable_states"].values()), {1})
+            if label == "one":
+                self.assertIsNone(st["pwm2_enable"])
+            ctl.reset()
+            self.assertFalse(store.is_initialized())
+
 
 if __name__ == "__main__":
     unittest.main()

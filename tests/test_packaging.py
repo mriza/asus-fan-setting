@@ -55,7 +55,6 @@ class TestPackaging(unittest.TestCase):
 
     def test_install_sh_copies_every_systemd_symlink_target_to_opt(self) -> None:
         install_text = (ROOT / "install.sh").read_text(encoding="utf-8")
-        # Every symlink pointing into $OPT_DIR/systemd/<unit> must also have a matching install/cp into $OPT_DIR/systemd/
         linked_units = re.findall(r'ln\s+-sf\s+"\$OPT_DIR/systemd/([a-zA-Z0-9._-]+)"', install_text)
         self.assertEqual(
             set(linked_units),
@@ -67,7 +66,7 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("visudo -cf /etc/sudoers.d/asus-fan-ctl", install_text)
         self.assertIn("NOPASSWD: /usr/local/bin/asus-fan-ctl", install_text)
 
-    def test_install_sh_cleans_legacy_v1_artifacts(self) -> None:
+    def test_install_sh_cleans_legacy_v1_and_rog_artifacts(self) -> None:
         install_text = (ROOT / "install.sh").read_text(encoding="utf-8")
         for legacy_path in (
             '"$OPT_DIR/asus-fan-ctl"',
@@ -75,22 +74,28 @@ class TestPackaging(unittest.TestCase):
             '"$OPT_DIR/rog-fan-switcher.py"',
             '"$OPT_DIR/asus-fan-service.service"',
             '"$OPT_DIR/asus-fan-wake.service"',
+            '"$OPT_DIR/bin/rog-fan-switcher"',
+            '"$OPT_DIR/desktop/rog-fan-switcher.desktop"',
             "/usr/local/bin/asus-fan-service",
             "/usr/local/bin/asus-fan-watcher",
+            "/usr/local/bin/rog-fan-switcher",
+            "/usr/share/applications/rog-fan-switcher.desktop",
+            "/usr/local/share/applications/rog-fan-switcher.desktop",
         ):
             self.assertIn(legacy_path, install_text)
 
     def test_desktop_entry_has_menu_metadata(self) -> None:
-        desktop_path = ROOT / "desktop" / "rog-fan-switcher.desktop"
+        desktop_path = ROOT / "desktop" / "asus-fan-switcher.desktop"
         cp = configparser.ConfigParser(interpolation=None)
         cp.read(desktop_path, encoding="utf-8")
         entry = cp["Desktop Entry"]
         self.assertEqual(entry["Type"], "Application")
-        self.assertEqual(entry["Name"], "ROG Fan Curve Switcher")
-        self.assertEqual(entry["Exec"], "/usr/local/bin/rog-fan-switcher")
+        self.assertEqual(entry["Name"], "ASUS Fan Curve Switcher")
+        self.assertEqual(entry["Exec"], "/usr/local/bin/asus-fan-switcher")
         self.assertEqual(entry["Icon"], "/opt/asus-fan-ctl/assets/asus-rog.png")
         self.assertEqual(entry["StartupNotify"], "true")
         self.assertIn("cooling", entry["Keywords"])
+        self.assertIn("zenbook", entry["Keywords"])
 
     def test_custom_icon_asset_and_installer(self) -> None:
         icon_path = ROOT / "assets" / "asus-rog.png"
@@ -115,16 +120,20 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("systemctl stop asus-fan-watch.service", install_text)
         self.assertIn("legacy-v1-backup", install_text)
         self.assertIn(
-            'ln -sf "$OPT_DIR/desktop/rog-fan-switcher.desktop" /usr/share/applications/rog-fan-switcher.desktop',
+            'ln -sf "$OPT_DIR/desktop/asus-fan-switcher.desktop" "$DESKTOP_LINK"',
             install_text,
         )
-        self.assertIn("rm -f /usr/local/share/applications/rog-fan-switcher.desktop", install_text)
+        self.assertIn('DESKTOP_LINK="/usr/share/applications/asus-fan-switcher.desktop"', install_text)
         self.assertIn("update-desktop-database /usr/share/applications", install_text)
         self.assertIn("systemctl restart asus-fan-boot.service", install_text)
         self.assertIn("systemctl restart asus-fan-watch.service", install_text)
 
     def test_uninstall_sh_cleans_systemwide_and_local_desktop_shortcuts(self) -> None:
         uninstall_text = (ROOT / "uninstall.sh").read_text(encoding="utf-8")
+        self.assertIn("/usr/local/bin/asus-fan-switcher", uninstall_text)
+        self.assertIn("/usr/local/bin/rog-fan-switcher", uninstall_text)
+        self.assertIn("/usr/share/applications/asus-fan-switcher.desktop", uninstall_text)
+        self.assertIn("/usr/local/share/applications/asus-fan-switcher.desktop", uninstall_text)
         self.assertIn("/usr/share/applications/rog-fan-switcher.desktop", uninstall_text)
         self.assertIn("/usr/local/share/applications/rog-fan-switcher.desktop", uninstall_text)
         self.assertIn("update-desktop-database /usr/share/applications", uninstall_text)

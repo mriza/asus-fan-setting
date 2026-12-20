@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OPT_DIR="/opt/asus-fan-ctl"
 STATE_DIR="/var/lib/asus-fan-ctl"
-DESKTOP_LINK="/usr/share/applications/rog-fan-switcher.desktop"
+DESKTOP_LINK="/usr/share/applications/asus-fan-switcher.desktop"
 
 if [[ $EUID -ne 0 ]]; then
     echo "Re-running with sudo..."
@@ -53,20 +53,22 @@ rm -f "$OPT_DIR/asus-fan-ctl" \
       "$OPT_DIR/asus-fan-service" \
       "$OPT_DIR/rog-fan-switcher.py" \
       "$OPT_DIR/asus-fan-service.service" \
-      "$OPT_DIR/asus-fan-wake.service"
+      "$OPT_DIR/asus-fan-wake.service" \
+      "$OPT_DIR/bin/rog-fan-switcher" \
+      "$OPT_DIR/desktop/rog-fan-switcher.desktop"
 cp -a "${SCRIPT_DIR}/asus_fan/"*.py "$OPT_DIR/asus_fan/"
 install -m 0644 "${SCRIPT_DIR}/assets/asus-rog.png" "$OPT_DIR/assets/asus-rog.png"
 install -m 0755 "${SCRIPT_DIR}/bin/asus-fan-ctl" "$OPT_DIR/bin/asus-fan-ctl"
-install -m 0755 "${SCRIPT_DIR}/bin/rog-fan-switcher" "$OPT_DIR/bin/rog-fan-switcher"
+install -m 0755 "${SCRIPT_DIR}/bin/asus-fan-switcher" "$OPT_DIR/bin/asus-fan-switcher"
 install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-boot.service" "$OPT_DIR/systemd/asus-fan-boot.service"
 install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-wake.service" "$OPT_DIR/systemd/asus-fan-wake.service"
 install -m 0644 "${SCRIPT_DIR}/systemd/asus-fan-watch.service" "$OPT_DIR/systemd/asus-fan-watch.service"
-install -m 0644 "${SCRIPT_DIR}/desktop/rog-fan-switcher.desktop" "$OPT_DIR/desktop/rog-fan-switcher.desktop"
+install -m 0644 "${SCRIPT_DIR}/desktop/asus-fan-switcher.desktop" "$OPT_DIR/desktop/asus-fan-switcher.desktop"
 
 echo "==> 3. Creating executable symlinks in /usr/local/bin/..."
-rm -f /usr/local/bin/asus-fan-service /usr/local/bin/asus-fan-watcher
+rm -f /usr/local/bin/asus-fan-service /usr/local/bin/asus-fan-watcher /usr/local/bin/rog-fan-switcher
 ln -sf "$OPT_DIR/bin/asus-fan-ctl" /usr/local/bin/asus-fan-ctl
-ln -sf "$OPT_DIR/bin/rog-fan-switcher" /usr/local/bin/rog-fan-switcher
+ln -sf "$OPT_DIR/bin/asus-fan-switcher" /usr/local/bin/asus-fan-switcher
 
 echo "==> 4. Configuring sudoers permissions for user '${TARGET_USER}'..."
 cat << EOF > /etc/sudoers.d/asus-fan-ctl
@@ -76,9 +78,11 @@ chmod 0440 /etc/sudoers.d/asus-fan-ctl
 visudo -cf /etc/sudoers.d/asus-fan-ctl
 
 echo "==> 5. Installing systemwide application menu shortcut..."
-rm -f /usr/local/share/applications/rog-fan-switcher.desktop
+rm -f /usr/share/applications/rog-fan-switcher.desktop \
+      /usr/local/share/applications/rog-fan-switcher.desktop \
+      /usr/local/share/applications/asus-fan-switcher.desktop
 mkdir -p /usr/share/applications
-ln -sf "$OPT_DIR/desktop/rog-fan-switcher.desktop" /usr/share/applications/rog-fan-switcher.desktop
+ln -sf "$OPT_DIR/desktop/asus-fan-switcher.desktop" "$DESKTOP_LINK"
 desktop-file-validate "$DESKTOP_LINK" &>/dev/null || true
 update-desktop-database /usr/share/applications &>/dev/null || true
 update-desktop-database /usr/local/share/applications &>/dev/null || true
@@ -122,10 +126,10 @@ else
 fi
 echo "- Program installed in: ${OPT_DIR}/"
 echo "- Application icon: ${OPT_DIR}/assets/asus-rog.png"
-echo "- CLI/GUI symlinks: /usr/local/bin/asus-fan-ctl, /usr/local/bin/rog-fan-switcher"
+echo "- CLI/GUI symlinks: /usr/local/bin/asus-fan-ctl, /usr/local/bin/asus-fan-switcher"
 echo "- Menu shortcut (systemwide): ${DESKTOP_LINK}"
 echo "- Services: asus-fan-boot (boot), asus-fan-wake (wake), asus-fan-watch (power-mode & drift)"
 if [[ $NEED_SETUP_NOTICE -eq 1 ]]; then
-    echo "- Upgrade note (v1 -> v2): Run Setup once via the 'ROG Fan Curve Switcher' GUI or 'sudo asus-fan-ctl setup'."
+    echo "- Upgrade note (v1 -> v2): Run Setup once via the 'ASUS Fan Curve Switcher' GUI or 'sudo asus-fan-ctl setup'."
 fi
 echo "- Current status: $(/usr/local/bin/asus-fan-ctl status 2>/dev/null || echo 'hwmon unavailable on this machine')"

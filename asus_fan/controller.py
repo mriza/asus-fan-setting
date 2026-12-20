@@ -17,12 +17,12 @@ from .curves import (
     validate_curve,
 )
 from .hwmon import (
-    CHANNELS,
     HwmonDevice,
     discover_hwmon,
     read_channel_curve,
     read_enable,
     read_fan_rpm,
+    read_fan_sensors,
     reset_channel_to_factory_buffer,
     write_channel_curve,
 )
@@ -64,7 +64,7 @@ class FanController:
             curves = profiles_data["profiles"][target_profile]
             enable_val = 1
 
-        for ch in CHANNELS:
+        for ch in device.channels:
             write_channel_curve(
                 device,
                 ch,
@@ -85,14 +85,14 @@ class FanController:
             sys_mode, _ = self.power_mode_reader()
 
             if not self.state_store.has_factory_default():
-                for ch in CHANNELS:
+                for ch in device.channels:
                     if read_enable(device, ch) == 1:
                         reset_channel_to_factory_buffer(
                             device, ch, dry_run=self.dry_run
                         )
                 captured = {
                     ch: validate_curve(read_channel_curve(device, ch))
-                    for ch in CHANNELS
+                    for ch in device.channels
                 }
                 if self.dry_run:
                     factory_data = dict(captured)
@@ -202,7 +202,10 @@ class FanController:
         hwmon_path: str | None = None
         rpm_hwmon_path: str | None = None
         temp_scale: int | None = None
+        channels: list[str] = []
         fan_rpm: dict[str, int | None] = {"cpu": None, "gpu": None}
+        fans: list[dict[str, object]] = []
+        enable_states: dict[str, int] = {}
         pwm1_enable: int | None = None
         pwm2_enable: int | None = None
         hwmon_error: str | None = None
@@ -212,9 +215,12 @@ class FanController:
             hwmon_path = str(device.curve_dir)
             rpm_hwmon_path = str(device.rpm_dir) if device.rpm_dir else None
             temp_scale = device.temp_scale
+            channels = list(device.channels)
             fan_rpm = read_fan_rpm(device)
-            pwm1_enable = read_enable(device, "pwm1")
-            pwm2_enable = read_enable(device, "pwm2")
+            fans = read_fan_sensors(device)
+            enable_states = {ch: read_enable(device, ch) for ch in device.channels}
+            pwm1_enable = enable_states.get("pwm1")
+            pwm2_enable = enable_states.get("pwm2")
         except HwmonNotFoundError as exc:
             hwmon_error = str(exc)
 
@@ -230,7 +236,10 @@ class FanController:
             "hwmon_path": hwmon_path,
             "rpm_hwmon_path": rpm_hwmon_path,
             "temp_scale": temp_scale,
+            "channels": channels,
             "fan_rpm": fan_rpm,
+            "fans": fans,
+            "enable_states": enable_states,
             "temperatures": self.temp_reader(),
             "user_mode": user_mode,
             "system_power_mode": sys_mode,
@@ -245,6 +254,9 @@ class FanController:
         if with_curves and initialized:
             factory_data = self.state_store.load_factory_default()
             profiles_data = self.state_store.load_profiles()["profiles"]
+            curve_channels = tuple(
+                channels or factory_data.get("channels") or ("pwm1", "pwm2")
+            )
 
             def _fmt(curve_map: dict) -> dict[str, list[dict[str, int]]]:
                 return {
@@ -252,7 +264,8 @@ class FanController:
                         {"temp_c": t, "pwm": p, "pct": pwm_to_pct(p)}
                         for t, p in curve_map[ch]
                     ]
-                    for ch in CHANNELS
+                    for ch in curve_channels
+                    if ch in curve_map
                 }
 
             curves_payload = {"factory": _fmt(factory_data)}

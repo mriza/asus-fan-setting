@@ -20,7 +20,7 @@ cd asus-fan-setting
 
 Repository layout:
 - `asus_fan/` — core modules (`hwmon.py`, `curves.py`, `power_mode.py`, `state.py`, `controller.py`, `watcher.py`, `sensors.py`, `cli.py`, `gui.py`)
-- `bin/` — executable entry points (`asus-fan-ctl`, `rog-fan-switcher`)
+- `bin/` — executable entry points (`asus-fan-ctl`, `asus-fan-switcher`)
 - `systemd/` — `boot`, `wake`, and `watch` unit files
 - `tests/` — `unittest` suite (including headless GUI tests)
 - `verify/` — `100x` exhaustive BFS property checker (`check_properties.py`), mutation runner (`mutate.py`), authentic failure traces (`red/`), and `ledger.tsv`

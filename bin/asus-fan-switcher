@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executable wrapper for rog-fan-switcher GUI."""
+"""Executable wrapper for asus-fan-switcher GUI."""
 
 import os
 import sys

@@ -203,17 +203,19 @@ def _check_domain_and_curve_invariants(failures: dict[str, list[str]]) -> None:
                 f"normalize_power_mode({raw!r}) returned {got!r}, expected {expected!r}"
             )
 
-    # Auto-lift safety floor check on both GA401IV factory and hot factory
+    # Auto-lift safety floor check across 1-fan, 2-fan (GA401IV), 3-fan, and hot factory curves
     hot_factory = {
         "pwm1": [(20, 90), (45, 140), (52, 175), (58, 195), (64, 210), (70, 225), (78, 240), (95, 255)],
         "pwm2": [(20, 90), (45, 140), (52, 175), (58, 195), (64, 210), (70, 225), (78, 240), (95, 255)],
     }
     for label, fac in (
+        ("one-fan", {"pwm1": FACTORY_PWM1}),
         ("ga401iv", {"pwm1": FACTORY_PWM1, "pwm2": FACTORY_PWM2}),
+        ("three-fan", {"pwm1": FACTORY_PWM1, "pwm2": FACTORY_PWM2, "pwm3": FACTORY_PWM1}),
         ("hot", hot_factory),
     ):
         profs = generate_custom_profiles(fac)
-        for ch in CHANNELS:
+        for ch in fac:
             bal = validate_curve(profs["balanced"][ch])
             perf = validate_curve(profs["performance"][ch])
             for t, p in bal:

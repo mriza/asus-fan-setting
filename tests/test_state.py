@@ -102,6 +102,41 @@ class TestStateStore(unittest.TestCase):
         final_cfg = json.loads(self.store.config_file.read_text(encoding="utf-8"))
         self.assertIn(final_cfg["mode"], USER_MODES)
 
+    def test_single_fan_three_fan_and_legacy_v2_compatibility(self) -> None:
+        # 1-fan store
+        s1 = StateStore(self.state_dir / "one")
+        one_curve = {"pwm1": self.factory_curves["pwm1"]}
+        s1.save_factory_default(one_curve, temp_scale=1, system_power_mode="balanced")
+        s1.save_profiles(generate_custom_profiles(one_curve))
+        self.assertEqual(s1.load_factory_default()["channels"], ["pwm1"])
+        self.assertEqual(s1.load_profiles()["channels"], ["pwm1"])
+
+        # 3-fan store
+        s3 = StateStore(self.state_dir / "three")
+        three_curve = {
+            "pwm1": self.factory_curves["pwm1"],
+            "pwm2": self.factory_curves["pwm2"],
+            "pwm3": self.factory_curves["pwm1"],
+        }
+        s3.save_factory_default(three_curve, temp_scale=1, system_power_mode="balanced")
+        s3.save_profiles(generate_custom_profiles(three_curve))
+        self.assertEqual(s3.load_factory_default()["channels"], ["pwm1", "pwm2", "pwm3"])
+        self.assertEqual(s3.load_profiles()["channels"], ["pwm1", "pwm2", "pwm3"])
+
+        # Legacy v2 factory_default.json without 'channels' key loads seamlessly
+        s_legacy = StateStore(self.state_dir / "legacy")
+        s_legacy.state_dir.mkdir(parents=True, exist_ok=True)
+        legacy_payload = {
+            "version": 1,
+            "temp_scale": 1,
+            "pwm1": [[t, p] for t, p in self.factory_curves["pwm1"]],
+            "pwm2": [[t, p] for t, p in self.factory_curves["pwm2"]],
+        }
+        s_legacy.factory_file.write_text(json.dumps(legacy_payload), encoding="utf-8")
+        loaded = s_legacy.load_factory_default()
+        self.assertEqual(loaded["channels"], ["pwm1", "pwm2"])
+        self.assertEqual(loaded["pwm1"], self.factory_curves["pwm1"])
+
 
 if __name__ == "__main__":
     unittest.main()

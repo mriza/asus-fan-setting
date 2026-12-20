@@ -156,6 +156,58 @@ class TestHwmon(unittest.TestCase):
             with self.assertRaises(FactoryResetRefusedError):
                 reset_channel_to_factory_buffer(dev, "pwm2")
 
+    def test_discover_single_fan_zenbook(self) -> None:
+        hw_rpm = self.root / "hwmon5"
+        hw_rpm.mkdir()
+        (hw_rpm / "name").write_text("asus\n", encoding="utf-8")
+        (hw_rpm / "fan1_label").write_text("cpu_fan\n", encoding="utf-8")
+        (hw_rpm / "fan1_input").write_text("2100\n", encoding="utf-8")
+
+        hw_curve = self.root / "hwmon6"
+        hw_curve.mkdir()
+        (hw_curve / "name").write_text("asus_custom_fan_curve\n", encoding="utf-8")
+        temps = [20, 48, 51, 54, 57, 61, 65, 98]
+        pwms = [28, 40, 48, 58, 71, 102, 119, 135]
+        for i in range(1, POINT_COUNT + 1):
+            (hw_curve / f"pwm1_auto_point{i}_temp").write_text(f"{temps[i - 1]}\n", encoding="utf-8")
+            (hw_curve / f"pwm1_auto_point{i}_pwm").write_text(f"{pwms[i - 1]}\n", encoding="utf-8")
+        (hw_curve / "pwm1_enable").write_text("2\n", encoding="utf-8")
+
+        dev = discover_hwmon(hwmon_root=self.root, env={})
+        self.assertEqual(dev.channels, ("pwm1",))
+        self.assertEqual(dev.rpm_dir, hw_rpm)
+        self.assertEqual(read_fan_rpm(dev), {"cpu": 2100, "gpu": None})
+        with self.assertRaises(ValueError):
+            read_enable(dev, "pwm2")
+
+    def test_discover_three_fan_model(self) -> None:
+        hw_rpm = self.root / "hwmon7"
+        hw_rpm.mkdir()
+        (hw_rpm / "name").write_text("asus\n", encoding="utf-8")
+        for idx, (label, rpm) in enumerate((("cpu_fan", 2600), ("gpu_fan", 2900), ("mid_fan", 1800)), start=1):
+            (hw_rpm / f"fan{idx}_label").write_text(f"{label}\n", encoding="utf-8")
+            (hw_rpm / f"fan{idx}_input").write_text(f"{rpm}\n", encoding="utf-8")
+
+        hw_curve = self.root / "hwmon8"
+        hw_curve.mkdir()
+        (hw_curve / "name").write_text("asus_custom_fan_curve\n", encoding="utf-8")
+        temps = [20, 48, 51, 54, 57, 61, 65, 98]
+        pwms = [28, 40, 48, 58, 71, 102, 119, 135]
+        for ch in ("pwm1", "pwm2", "pwm3"):
+            for i in range(1, POINT_COUNT + 1):
+                (hw_curve / f"{ch}_auto_point{i}_temp").write_text(f"{temps[i - 1]}\n", encoding="utf-8")
+                (hw_curve / f"{ch}_auto_point{i}_pwm").write_text(f"{pwms[i - 1]}\n", encoding="utf-8")
+            (hw_curve / f"{ch}_enable").write_text("2\n", encoding="utf-8")
+
+        from asus_fan.hwmon import read_fan_sensors
+
+        dev = discover_hwmon(hwmon_root=self.root, env={})
+        self.assertEqual(dev.channels, ("pwm1", "pwm2", "pwm3"))
+        self.assertEqual(read_fan_rpm(dev), {"cpu": 2600, "gpu": 2900, "mid": 1800})
+        sensors = read_fan_sensors(dev)
+        self.assertEqual(len(sensors), 3)
+        self.assertEqual(sensors[2], {"index": 3, "channel": "pwm3", "label": "mid_fan", "rpm": 1800})
+
 
 if __name__ == "__main__":
     unittest.main()

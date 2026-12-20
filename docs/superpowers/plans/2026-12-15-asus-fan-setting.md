@@ -39,6 +39,6 @@
 - [x] **Task 4:** `asus_fan/state.py` + `tests/test_state.py`
 - [x] **Task 5:** `asus_fan/controller.py` + `asus_fan/cli.py` + `bin/asus-fan-ctl` + `tests/test_controller_cli.py`
 - [x] **Task 6:** `asus_fan/watcher.py` + `tests/test_watcher.py`
-- [x] **Task 7:** `asus_fan/gui.py` + `bin/rog-fan-switcher` + `desktop/rog-fan-switcher.desktop` + `tests/test_gui.py`
+- [x] **Task 7:** `asus_fan/gui.py` + `bin/asus-fan-switcher` + `desktop/asus-fan-switcher.desktop` + `tests/test_gui.py`
 - [x] **Task 8:** `systemd/*.service` + `install.sh` + `uninstall.sh` + `tests/test_packaging.py`
 - [x] **Task 9:** `verify/check_properties.py` + `verify/mutate.py` + `verify/red/` + `verify/ledger.tsv` + `README.md` + final review

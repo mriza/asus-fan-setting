@@ -131,6 +131,26 @@ class TestWatcher(unittest.TestCase):
         profiles = self.store.load_profiles()["profiles"]
         self.assertEqual(read_channel_curve(dev, "pwm1"), profiles["quiet"]["pwm1"])
 
+    def test_watcher_detects_drift_on_third_fan_channel(self) -> None:
+        # Add pwm3 channel to existing fake hwmon
+        temps = [20, 48, 51, 54, 57, 61, 65, 98]
+        pwms = [28, 40, 48, 58, 71, 102, 119, 135]
+        for i in range(1, 9):
+            (self.hw_curve / f"pwm3_auto_point{i}_temp").write_text(f"{temps[i - 1]}\n", encoding="utf-8")
+            (self.hw_curve / f"pwm3_auto_point{i}_pwm").write_text(f"{pwms[i - 1]}\n", encoding="utf-8")
+        (self.hw_curve / "pwm3_enable").write_text("2\n", encoding="utf-8")
+
+        self.ctl.setup()
+        self.ctl.set_mode("balanced")
+
+        # Only pwm3 drifts back to enable=2
+        (self.hw_curve / "pwm3_enable").write_text("2\n", encoding="utf-8")
+        watcher = FanWatcher(self.ctl, debounce_sec=0.02, poll_interval_sec=0.1)
+        _, synced = watcher.check_and_sync_if_needed("balanced")
+        self.assertTrue(synced)
+        dev = discover_hwmon(env=self.env)
+        self.assertEqual(read_enable(dev, "pwm3"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
