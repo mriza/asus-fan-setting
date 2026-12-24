@@ -11,7 +11,7 @@
 
 The `v0.2` Python + PySide6 release works well on Fedora, but distributing it cleanly across Linux distributions ran into packaging friction: Debian/Ubuntu split PySide6 into modular packages (`python3-pyside6.qtcore`, `.qtgui`, `.qtwidgets`) without a unified meta-package, older LTS releases ship incompatible Qt/Python versions, and Flatpak sandboxing cannot install root `systemd` units or write root-owned `/sys/class/hwmon/...` files.
 
-`v0.3.0` rewrites the application into a **pure Rust, 2-binary Cargo workspace** (`asusfanctl` headless CLI/daemon + `asusfangui` native GPUI desktop frontend) distributed as a **single distro-independent `x86_64` release tarball** on GitHub Releases (`latest`), installed via a universal `install.sh` script (manual download or `curl | bash`), and kept current through an in-app **Check for Updates** modal that confirms automatic restart and delegates the entire verified replacement to the release tarball's bundled `install.sh`.
+`v0.3.0` rewrites the application into a **pure Rust, 2-binary Cargo workspace** (`asusfanctl` headless CLI/daemon + `asusfangui` native GPUI desktop frontend) distributed via **3 release assets per tag** on GitHub Releases (`latest`): the `x86_64` binary tarball (without `install.sh`), a standalone `install.sh` matching that tag, and `SHA256SUMS.txt` covering both. First-time installs run `install.sh` (manual download or `curl | bash`), and in-app updates confirm automatic restart before `asusfanctl self-update` downloads and SHA-256-verifies that release's `install.sh` and delegates the replacement to it.
 
 ---
 
@@ -32,14 +32,15 @@ The `v0.2` Python + PySide6 release works well on Fedora, but distributing it cl
 3. **Clear privilege-separated install layout outside `/usr/bin/`:**
    - User GUI files in `~/.local/`: `~/.local/bin/asusfangui`, `~/.local/share/icons/hicolor/128x128/apps/asusfangui.png` (keeping `assets/asus-rog.png`), and `~/.local/share/applications/asusfangui.desktop`.
    - Root-owned CLI/daemon in `/opt/asus-fan-ctl/bin/asusfanctl` (`root:root`, `0755`) with symlink `/usr/local/bin/asusfanctl`, systemd units in `/opt/asus-fan-ctl/systemd/` symlinked into `/etc/systemd/system/`, and sudoers rule `/etc/sudoers.d/asusfanctl` (`0440`, validated with `visudo -cf`).
-4. **Distro-independent `install.sh` & GitHub Releases distribution:**
-   - `install.sh` supports both standalone manual execution (`./install.sh`) and piped `curl -fsSL https://raw.githubusercontent.com/mriza/asus-fan-setting/main/install.sh | bash`.
-   - Downloads the latest release tarball and `SHA256SUMS.txt` from GitHub Releases `latest` (or installs local prebuilt binaries when present alongside the script), verifies SHA-256, preserves existing `/var/lib/asus-fan-ctl/` v2 state, archives legacy v1 `.env` files, and removes obsolete Python/PySide6 files (`asus-fan-ctl`, `asus-fan-switcher`, `rog-fan-switcher`, `/opt/asus-fan-ctl/asus_fan`, `/etc/sudoers.d/asus-fan-ctl`, and legacy desktop entries).
+4. **Distro-independent `install.sh` & 3-asset GitHub Releases distribution:**
+   - Each release tag `vX.Y.Z` publishes **3 files**: `asus-fan-setting-vX.Y.Z-linux-x86_64.tar.gz` (**no `install.sh` inside the tarball**), standalone `install.sh` matching that tag, and `SHA256SUMS.txt` containing SHA-256 digests for **both**.
+   - `install.sh` supports both standalone manual execution (`./install.sh`) and piped `curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash`.
+   - Downloads the release tarball and `SHA256SUMS.txt` from GitHub Releases `latest` (or `ASUS_FAN_VERSION=vX.Y.Z` when pinned, or installs local prebuilt binaries when present alongside the script), verifies SHA-256, preserves existing `/var/lib/asus-fan-ctl/` v2 state, archives legacy v1 `.env` files, and removes obsolete Python/PySide6 files (`asus-fan-ctl`, `asus-fan-switcher`, `rog-fan-switcher`, `/opt/asus-fan-ctl/asus_fan`, `/etc/sudoers.d/asus-fan-ctl`, and legacy desktop entries).
    - `README.md` documents both manual `install.sh` download and one-line `curl | bash`.
-5. **In-app Check for Updates & Self-Update modal (backed by `install.sh`):**
+5. **In-app Check for Updates & Self-Update modal (backed by standalone release `install.sh`):**
    - `Tools -> Check for Updates…` menu item and modal displaying current vs latest GitHub release version.
    - When a newer version is available, shows an explicit confirmation warning that the application will download the latest release, replace the installed binaries and units via the verified release `install.sh`, and **automatically restart** once finished.
-   - On confirmation, `asusfangui` calls `sudo -n /usr/local/bin/asusfanctl self-update`, which downloads and SHA-256-verifies the latest tarball, safely extracts it into a root `0700` temp dir, runs `TARGET_USER="$SUDO_USER" bash <extracted_dir>/install.sh --from-updater` (`stop watcher → atomic replace → daemon-reload → start watcher`), and returns JSON; `asusfangui` then launches the newly replaced `~/.local/bin/asusfangui` detached and exits cleanly.
+   - On confirmation, `asusfangui` calls `sudo -n /usr/local/bin/asusfanctl self-update`, which downloads the tag's standalone `install.sh` (~5 KB) and `SHA256SUMS.txt` into a root `0700` temp dir, strictly verifies `install.sh`'s SHA-256, executes `TARGET_USER="$SUDO_USER" ASUS_FAN_VERSION="<tag>" bash <tmp>/install.sh --from-updater` (which downloads the tarball **once**, verifies its SHA-256, stops `asus-fan-watch.service`, atomically replaces root & user files, runs `daemon-reload`, and starts `asus-fan-watch.service`), and returns JSON; `asusfangui` then launches the newly replaced `~/.local/bin/asusfangui` detached and exits cleanly.
 6. **GitHub Actions CI & tag-triggered Releases:**
    - `ci.yml` validates formatting, clippy, unit tests, `100x` properties, and shell syntax on pushes/PRs to `main`.
    - `release.yml` builds on `ubuntu-22.04` (`glibc 2.35` baseline) whenever a `v*` tag is pushed, runs the full test + `100x` property + mutation gate, verifies `asusfanctl` has no graphics/OpenSSL linkage, packages `asus-fan-setting-${TAG}-linux-x86_64.tar.gz` + `SHA256SUMS.txt`, and publishes to GitHub Releases with `make_latest: true` for stable tags (and `prerelease: true`, `make_latest: false` for `-alpha`/`-beta`/`-rc`).
@@ -57,7 +58,7 @@ The `v0.2` Python + PySide6 release works well on Fedora, but distributing it cl
 2. **NEVER wake a runtime-suspended NVIDIA dGPU.** `power/runtime_status` must be checked before executing `nvidia-smi`.
 3. **NEVER link Vulkan, Wayland, X11, Fontconfig, FreeType, XCB, or OpenSSL (`libssl`) into `asusfanctl`.**
 4. **NEVER place root-executed `asusfanctl` inside user-writable `~/.local/bin/`** (prevents local privilege escalation via `systemd` or `sudoers`).
-5. **NEVER let `asusfanctl self-update` accept arbitrary URLs or user-supplied local archive paths.** It must fetch strictly from hardcoded repository URLs (`https://api.github.com/repos/mriza/asus-fan-setting/releases/latest` and `https://github.com/mriza/asus-fan-setting/releases/download/...`) over HTTPS (`rustls`) with mandatory SHA-256 verification before extracting or executing the bundled `install.sh --from-updater`.
+5. **NEVER let `asusfanctl self-update` accept arbitrary URLs or user-supplied local archive paths.** It must fetch `install.sh` and `SHA256SUMS.txt` strictly from hardcoded repository URLs (`https://api.github.com/repos/mriza/asus-fan-setting/releases/latest` and `https://github.com/mriza/asus-fan-setting/releases/download/...`) over HTTPS (`rustls`) with mandatory SHA-256 verification before executing `install.sh --from-updater`.
 6. **NEVER download or replace binaries during an update check before the user explicitly confirms automatic restart.**
 7. **NEVER delete or overwrite `factory_default.json`** during normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`, `self-update`, `install.sh` upgrades).
 8. **NEVER persist `/sys/class/hwmon/hwmonN` paths statically across reboots.**
@@ -105,7 +106,7 @@ asus-fan-setting/
 │   │       ├── state.rs               # Atomic JSON storage + libc flock locking + legacy v2 compatibility
 │   │       ├── controller.rs          # setup, set_mode, sync, status, reset orchestration
 │   │       ├── watcher.rs             # Debounced D-Bus PowerProfiles monitor + sysfs poll drift watcher
-│   │       └── updater.rs             # GitHub latest release check, semver compare, HTTPS download, SHA-256 verify, safe tarball extract, install.sh --from-updater handoff
+│   │       └── updater.rs             # GitHub latest release check, semver compare, HTTPS download, SHA-256 verify, verified install.sh --from-updater handoff
 │   ├── asusfanctl/
 │   │   ├── Cargo.toml
 │   │   └── src/
@@ -150,10 +151,9 @@ asus-fan-setting/
   - `libc` — `flock` advisory locking and `fsync` / permission helpers without shelling out.
   - `chrono` (`serde`, minimal features) — UTC ISO-8601 timestamps matching Python `datetime.now(timezone.utc).isoformat()`.
   - `ureq` with **`rustls`** (pure-Rust TLS, `default-features = false`, `features = ["tls", "json"]`) — avoids OpenSSL `libssl.so.*` SONAME mismatches across distros (e.g., Debian 12 vs Fedora vs Arch).
-  - `sha2` — SHA-256 verification against `SHA256SUMS.txt`.
-  - `flate2` + `tar` — in-process `.tar.gz` extraction with path-traversal protection (rejects absolute paths, `..`, symlinks pointing outside target dir, and unexpected entries).
+  - `sha2` — SHA-256 verification of standalone `install.sh` against `SHA256SUMS.txt` (tarball extraction and verification happen once inside `install.sh`).
   - `semver` — strict semantic version comparison between `CARGO_PKG_VERSION` and GitHub `tag_name`.
-  - `tempfile` — atomic temp files (`write` → `sync_all` → `chmod` → `persist` / `rename`) in the destination directory.
+  - `tempfile` — atomic temp files (`write` → `sync_all` → `chmod` → `persist` / `rename`) and `0700` temp dirs.
 - **`asusfanctl`:**
   - Depends on `asus-fan-core`, `clap` (`derive`), `serde_json`. Zero graphics/GUI dependencies.
 - **`asusfangui`:**
@@ -214,8 +214,8 @@ asus-fan-setting/
   - `reset` — restores `factory_default.json` (`enable=2`) and removes `config.json` & `profiles.json` while preserving `factory_default.json`. Rejected with `NotInitialized` when uninitialized.
   - `watch [--debounce-ms 500] [--poll-ms 2000]` — initial `sync`, then listens to D-Bus (`gdbus monitor` on `org.freedesktop.UPower.PowerProfiles` and fallback `net.hadess.PowerProfiles`) plus periodic sysfs polling for Power Mode changes and per-channel `pwm*_enable` drift, coalescing bursts with debounce. Cleanly shuts down on `SIGTERM`/`SIGINT`.
   - `check-update` — queries GitHub Releases `latest`, compares semver vs `APP_VERSION`, prints JSON `{ current_version, latest_version, update_available, relation, release_url, release_notes, asset_name, published_at }`. Never writes files.
-  - `self-update` — requires root privilege with a valid non-root `SUDO_USER` (rejects missing or `root` `SUDO_USER`). Accepts **no** URL or path flags. Fetches strictly from hardcoded GitHub repository release endpoints, verifies SHA-256, safely extracts the release tarball into a `0700` root temp dir, runs `TARGET_USER="$SUDO_USER" bash <extracted_dir>/install.sh --from-updater`, cleans up the temp dir, and prints JSON `{ ok, status, updated_from, updated_to }`.
-    - *Spec call (idempotency & single-source-of-truth install):* When `latest <= current` (`UpToDate` or `Ahead`), `self-update` exits `0` as a no-op with `status: "up_to_date"` or `"ahead"` and `updated_to: current`. Delegating installation to the verified tarball's `install.sh --from-updater` keeps **one** source of truth for stopping/starting `asus-fan-watch.service`, atomic binary/unit replacement, `sudoers` updates, user `~/.local/` GUI replacement, and future migrations.
+  - `self-update` — requires root privilege with a valid non-root `SUDO_USER` (rejects missing or `root` `SUDO_USER`). Accepts **no** URL or path flags. Fetches standalone `install.sh` and `SHA256SUMS.txt` strictly from hardcoded GitHub repository release endpoints for the latest tag, verifies `install.sh`'s SHA-256 into a `0700` root temp dir, runs `TARGET_USER="$SUDO_USER" ASUS_FAN_VERSION="<tag>" bash <tmp>/install.sh --from-updater`, cleans up the temp dir, and prints JSON `{ ok, status, updated_from, updated_to }`.
+    - *Spec call (idempotency & single-source-of-truth install):* When `latest <= current` (`UpToDate` or `Ahead`), `self-update` exits `0` as a no-op with `status: "up_to_date"` or `"ahead"` and `updated_to: current`. Delegating installation to the tag's standalone SHA-256-verified `install.sh --from-updater` keeps **one** source of truth, avoids version drift against `main`, downloads the tarball only once, and handles stopping/starting `asus-fan-watch.service`, atomic binary/unit replacement, `sudoers` updates, user `~/.local/` GUI replacement, and future migrations.
 - **Output & exit codes:** Success prints JSON to `stdout` and exits `0`. Errors print `{"ok": false, "error": "<ErrorKind>", "message": "..."}` to `stderr` and exit non-zero (`1` general/runtime, `2` invalid input/CLI).
 
 ### 5.3 `asusfangui` (GPUI) UI & Telemetry Contract
@@ -251,17 +251,17 @@ asus-fan-setting/
    - `local > remote` (`UpdateRelation::Ahead`): modal shows `"Running newer/development version (vX.Y.Z; latest release is vA.B.C)."` with `Close`.
    - Network/API/parse error: modal shows a clear human-readable error message with `Close` / `Retry`.
 3. **Confirmed `Update & Restart` sequence (performed on a background worker while modal shows progress):**
-   - **Step 1 — Verify, extract, and hand off to `install.sh --from-updater`:** `asusfangui` invokes a single privileged command: `sudo -n /usr/local/bin/asusfanctl self-update`.
-     - `asusfanctl self-update` verifies `euid == 0` and a non-root `SUDO_USER`, checks `latest` release (exits `0` no-op if `latest <= current`), downloads the release tarball + `SHA256SUMS.txt` over HTTPS (`rustls`) into a root-owned `0700` temp dir, verifies SHA-256 (exact match required), safely extracts the tarball (rejecting path traversal, absolute paths, and escaping symlinks), and executes `TARGET_USER="$SUDO_USER" bash <extracted_dir>/install.sh --from-updater`.
-     - The extracted `install.sh --from-updater` performs:
-       1. `systemctl stop asus-fan-watch.service` (only after SHA-256 passed; registers an error trap that attempts to restart the previous `asus-fan-watch.service` if replacement fails mid-way).
+   - **Step 1 — Verify `install.sh` and hand off with `--from-updater`:** `asusfangui` invokes a single privileged command: `sudo -n /usr/local/bin/asusfanctl self-update`.
+     - `asusfanctl self-update` verifies `euid == 0` and a non-root `SUDO_USER`, checks `latest` release (exits `0` no-op if `latest <= current`), downloads the tag's standalone `install.sh` (~5 KB) + `SHA256SUMS.txt` over HTTPS (`rustls`) into a root-owned `0700` temp dir, strictly verifies `install.sh`'s SHA-256 against `SHA256SUMS.txt`, and executes `TARGET_USER="$SUDO_USER" ASUS_FAN_VERSION="<tag>" bash <tmp>/install.sh --from-updater`.
+     - `install.sh --from-updater` downloads the `<tag>` release tarball **once**, verifies its SHA-256 against `SHA256SUMS.txt`, safely extracts it, and performs:
+       1. `systemctl stop asus-fan-watch.service` (only after tarball SHA-256 passed; registers an error trap that attempts to restart the previous `asus-fan-watch.service` if replacement fails mid-way).
        2. Atomic same-directory temp write + `chmod` + `mv -f` (`rename(2)`) for `/opt/asus-fan-ctl/bin/asusfanctl` (`root:root`, `0755`), `/opt/asus-fan-ctl/systemd/asus-fan-{boot,wake,watch}.service` (`0644`), `/etc/sudoers.d/asusfanctl` (validated via `visudo -cf` on a temp file before moving), AND user files `$TARGET_HOME/.local/bin/asusfangui` (`0755`), `$TARGET_HOME/.local/share/icons/hicolor/128x128/apps/asusfangui.png` (`0644`), and `$TARGET_HOME/.local/share/applications/asusfangui.desktop` (rendered with resolved absolute `Exec=`/`Icon=`, owned by `$TARGET_USER`).
        3. Preserves `/var/lib/asus-fan-ctl/` state intact.
        4. Runs `systemctl daemon-reload` and `systemctl start asus-fan-watch.service` (which performs initial `sync`).
      - `asusfanctl self-update` removes its temp dir and returns JSON `{"ok": true, "status": "updated", "updated_from": "...", "updated_to": "..."}`.
-     - If Step 1 fails (network, checksum, extraction, or installer failure), existing binaries & state remain intact and `asusfangui` displays the error in the modal with `Close` / `Retry`.
+     - If Step 1 fails (network, checksum, or installer failure), existing binaries & state remain intact and `asusfangui` displays the error in the modal with `Close` / `Retry`.
    - **Step 2 — Clean restart:** Once Step 1 returns `"status": "updated"`, `asusfangui` spawns `~/.local/bin/asusfangui` as a detached child process (`stdin/stdout/stderr` null, new session / `setsid` on Unix so it outlives the parent), then calls `cx.quit()` so Vulkan/Wayland resources are released cleanly.
-   - **Single-source-of-truth benefit:** Both first-time installs (`./install.sh` / `curl | bash`) and in-app updates execute the exact same `install.sh` logic from the verified release tarball, so future changes (new systemd units, sudoers updates, migrations, or new assets) apply seamlessly without stale updater code in old binaries.
+   - **Single-source-of-truth benefit:** Both first-time installs (`./install.sh` / `curl | bash`) and in-app updates execute the exact same tag-pinned, SHA-256-verified `install.sh` from GitHub Releases, avoiding redundant copies inside the tarball, version drift against `main`, or stale updater logic in old binaries.
 
 ---
 
@@ -283,11 +283,11 @@ asus-fan-setting/
 
 ### 6.2 `install.sh` Behavior (Distro-Independent)
 
-- Works in three modes through one script:
+- Works in three modes through one script (kept in repo and uploaded as a standalone release asset, **not** inside the tarball):
   1. **Local/extracted tarball** (`./install.sh` alongside `asusfanctl`, `asusfangui`, `systemd/`, `desktop/`, `assets/`).
-  2. **Standalone / piped remote** (`curl -fsSL https://raw.githubusercontent.com/mriza/asus-fan-setting/main/install.sh | bash`).
-     - *Critical `curl | bash` safety requirement:* When running as non-root via piped stdin (where `$0` is `bash` and not a real script path on disk), `install.sh` must **NOT** run `exec sudo bash "$0"`. Instead, it downloads and SHA-256-verifies the release tarball into a `mktemp -d` directory as the regular user first, extracts it, and then invokes `sudo TARGET_USER="$USER" bash "$EXTRACTED_DIR/install.sh" "$@"` (which executes a real file on disk).
-  3. **Updater handoff** (`TARGET_USER="$SUDO_USER" bash <extracted_dir>/install.sh --from-updater`, called as `root` by `asusfanctl self-update`). Uses strictly the local extracted files, suppresses interactive prompts, skips re-downloading, stops `asus-fan-watch.service` right before replacing files (with error recovery trap attempting to restart the previous service on failure), replaces all root and user files via atomic same-directory temp write + `chmod` + `mv -f`, runs `systemctl daemon-reload`, and starts `asus-fan-watch.service`.
+  2. **Standalone / piped remote** (`curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash`).
+     - *Critical `curl | bash` safety requirement:* When running as non-root via piped stdin (where `$0` is `bash` and not a real script path on disk), `install.sh` must **NOT** run `exec sudo bash "$0"`. Instead, it downloads and SHA-256-verifies the tarball as the regular user into a `mktemp -d` directory, extracts it, and invokes `sudo` only for privileged system install steps (with `TARGET_USER="$USER"`), so piped execution works cleanly across all distros.
+  3. **Updater handoff** (`TARGET_USER="$SUDO_USER" ASUS_FAN_VERSION="<tag>" bash <tmp>/install.sh --from-updater`, called as `root` by `asusfanctl self-update`). Downloads the `<tag>` tarball and `SHA256SUMS.txt` once, verifies SHA-256, extracts safely, suppresses interactive prompts, stops `asus-fan-watch.service` right before replacing files (with error recovery trap attempting to restart the previous service on failure), replaces all root and user files via atomic same-directory temp write + `chmod` + `mv -f`, runs `systemctl daemon-reload`, and starts `asus-fan-watch.service`.
 - Requires `bash`, `curl`, `tar`, `sha256sum`, `sudo`, and `systemd` (no `dnf`/`apt`/`pacman`/`python3`/`PySide6` required!).
 - Resolves `TARGET_USER` and `TARGET_HOME` via `getent passwd "$TARGET_USER"` (never trusts root's `$HOME` after `sudo`).
 - When downloading remotely: queries `https://api.github.com/repos/mriza/asus-fan-setting/releases/latest` (or supports optional `ASUS_FAN_VERSION=vX.Y.Z` override for pinning), downloads `asus-fan-setting-${TAG}-linux-x86_64.tar.gz` and `SHA256SUMS.txt` into a `mktemp -d` directory, verifies checksum with `sha256sum -c --ignore-missing` (or explicit grep match), extracts, and cleans up on `trap EXIT`.
@@ -307,8 +307,8 @@ asus-fan-setting/
   - Removes obsolete Python/PySide6 files: `/opt/asus-fan-ctl/asus_fan/`, `/opt/asus-fan-ctl/assets/`, `/opt/asus-fan-ctl/bin/asus-fan-ctl`, `/opt/asus-fan-ctl/bin/asus-fan-switcher`, `/opt/asus-fan-ctl/bin/rog-fan-switcher`, `/opt/asus-fan-ctl/desktop/`, `/opt/asus-fan-ctl/asus-fan-ctl`, `/opt/asus-fan-ctl/asus-fan-service`, `/opt/asus-fan-ctl/rog-fan-switcher.py`, `/usr/local/bin/asus-fan-ctl`, `/usr/local/bin/asus-fan-switcher`, `/usr/local/bin/rog-fan-switcher`, `/usr/local/bin/asus-fan-service`, `/usr/local/bin/asus-fan-watcher`, `/etc/sudoers.d/asus-fan-ctl`, `/usr/share/applications/{asus,rog}-fan-switcher.desktop`, and `/usr/local/share/applications/{asus,rog}-fan-switcher.desktop`.
 - Enables and restarts `asus-fan-boot.service`, `asus-fan-wake.service`, and `asus-fan-watch.service`.
 - Note on `README.md`: Shows both options side-by-side:
-  1. Download `install.sh` manually, inspect, `chmod +x install.sh`, run `./install.sh`.
-  2. One-line `curl -fsSL https://raw.githubusercontent.com/mriza/asus-fan-setting/main/install.sh | bash`.
+  1. Download `install.sh` manually from `https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh`, inspect, `chmod +x install.sh`, run `./install.sh`.
+  2. One-line `curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash`.
 
 ### 6.3 `uninstall.sh`
 
@@ -343,15 +343,15 @@ asus-fan-setting/
   3. Run full gate: `cargo test --workspace`, `100x` property checker, and mutation runner (`survived=0`).
   4. Build release binaries: `cargo build --release --workspace`.
   5. **Linkage invariant check:** run `ldd target/release/asusfanctl` and fail if output mentions `vulkan`, `wayland`, `xcb`, `x11`, `xkbcommon`, `fontconfig`, `freetype`, or `libssl`.
-  6. Assemble tarball staging directory `asus-fan-setting-${TAG}-linux-x86_64/`:
+  6. Assemble tarball staging directory `asus-fan-setting-${TAG}-linux-x86_64/` (**without `install.sh`**):
      - `asusfanctl`, `asusfangui`
      - `systemd/asus-fan-{boot,wake,watch}.service`
      - `desktop/asusfangui.desktop.in`
      - `assets/asus-rog.png`
-     - `install.sh`, `uninstall.sh`, `LICENSE`, `README.md`
-  7. Create `asus-fan-setting-${TAG}-linux-x86_64.tar.gz` and `SHA256SUMS.txt` (`sha256sum asus-fan-setting-${TAG}-linux-x86_64.tar.gz > SHA256SUMS.txt`).
+     - `uninstall.sh`, `LICENSE`, `README.md`
+  7. Create `asus-fan-setting-${TAG}-linux-x86_64.tar.gz`, copy standalone `install.sh` alongside it, and generate `SHA256SUMS.txt` covering **both** files (`sha256sum asus-fan-setting-${TAG}-linux-x86_64.tar.gz install.sh > SHA256SUMS.txt`).
   8. Determine `IS_PRERELEASE`: `true` if tag contains `-` (`-alpha`, `-beta`, `-rc`), else `false`.
-  9. Publish GitHub Release via `gh release create` (or `softprops/action-gh-release`) with:
+  9. Publish all **3 assets** (`asus-fan-setting-${TAG}-linux-x86_64.tar.gz`, `install.sh`, `SHA256SUMS.txt`) to GitHub Release via `softprops/action-gh-release` (or `gh release create`) with:
      - `generate_release_notes: true`
      - `prerelease: <IS_PRERELEASE>`
      - `latest: <not IS_PRERELEASE>` (`make_latest: true` so `/releases/latest` always resolves to the newest stable version).
@@ -361,7 +361,7 @@ asus-fan-setting/
 ## 8. Verification Strategy & Local Build Notes
 
 1. **Automated Rust tests (`cargo test --workspace`):**
-   - Unit & integration tests for `hwmon` (1/2/3-fan discovery, `temp_scale` 1 vs 1000, RPM sensors, write ordering), `curves` (rounding parity with Python, interpolation, auto-lift floor, monotonic errors), `power_mode` (KDE `power-saver` → `quiet`, read-only fallbacks), `sensors` (CPU/iGPU parsing, suspended NVIDIA dGPU never invokes `nvidia-smi`), `state` (atomic writes, `flock`, legacy v2 `factory_default.json` without `"channels"`), `controller` (all transitions & error paths), `watcher` (debounce coalescing + drift on 3rd fan), `updater` (semver comparisons, URL/redirect allowlist rejection, SHA-256 mismatch rejection, tar path-traversal/symlink-escape rejection, mocked HTTP/tarball extraction + `install.sh --from-updater` handoff, `SUDO_USER` validation), and `asusfanctl` CLI JSON output.
+   - Unit & integration tests for `hwmon` (1/2/3-fan discovery, `temp_scale` 1 vs 1000, RPM sensors, write ordering), `curves` (rounding parity with Python, interpolation, auto-lift floor, monotonic errors), `power_mode` (KDE `power-saver` → `quiet`, read-only fallbacks), `sensors` (CPU/iGPU parsing, suspended NVIDIA dGPU never invokes `nvidia-smi`), `state` (atomic writes, `flock`, legacy v2 `factory_default.json` without `"channels"`), `controller` (all transitions & error paths), `watcher` (debounce coalescing + drift on 3rd fan), `updater` (semver comparisons, URL/redirect allowlist rejection, SHA-256 mismatch rejection for standalone `install.sh`, `SUDO_USER` validation, idempotent no-op when up to date), and `asusfanctl` CLI JSON output.
 2. **Formal `100x` property verification & mutation testing:**
    - Exhaustive BFS property checker implemented in Rust covering all 6 property kinds (`state-domains`, `transition-coverage`, `strict-preconditions`, `pinned-postconditions`, `core-invariants`, `system-liveness`) plus updater invariants (URL allowlist & checksum gate).
    - Isolated mutation runner (`verify/mutate.py`) injecting single defects into temp copies, proving `survived=0`, recording authentic failing traces in `verify/red/*.txt`, and regenerating `verify/ledger.tsv` with SHA-256 hashes over Rust source files.
