@@ -320,6 +320,20 @@ fn interpolate_pwm_clamps_interpolates_and_breaks_ties() {
     ];
     assert_eq!(interpolate_pwm(&tie_curve, 31).unwrap(), 50);
     assert_eq!(interpolate_pwm(&tie_curve, 33).unwrap(), 52);
+
+    // Duplicate temperature at index 0 returns the highest PWM at that exact temp.
+    let dup_start = vec![
+        (30, 50),
+        (30, 120),
+        (45, 140),
+        (55, 160),
+        (65, 180),
+        (75, 200),
+        (85, 230),
+        (95, 255),
+    ];
+    assert_eq!(interpolate_pwm(&dup_start, 20).unwrap(), 50);
+    assert_eq!(interpolate_pwm(&dup_start, 30).unwrap(), 120);
 }
 
 #[test]
@@ -711,6 +725,38 @@ fn validate_curve_above_factory_enforces_strict_floor() {
     }
     dup_below[1].1 = 160;
     assert!(validate_curve_above_factory(&dup_below, &dup_factory).is_ok());
+
+    // Duplicate-temp factory curve at index 0 also uses highest PWM at that exact temp.
+    let dup_start_factory = vec![
+        (30, 50),
+        (30, 120),
+        (45, 140),
+        (60, 180),
+        (70, 200),
+        (80, 220),
+        (85, 240),
+        (95, 255),
+    ];
+    let mut dup_start_below = vec![
+        (30, 80),
+        (40, 135),
+        (45, 140),
+        (60, 180),
+        (70, 200),
+        (80, 220),
+        (85, 240),
+        (95, 255),
+    ];
+    let err = validate_curve_above_factory(&dup_start_below, &dup_start_factory).unwrap_err();
+    match err {
+        AsusFanError::InvalidCurve(msg) => {
+            assert!(msg.contains("#1"), "missing point index #1 in {msg:?}");
+            assert!(msg.contains("120"), "missing floor 120 in {msg:?}");
+        }
+        other => panic!("expected InvalidCurve, got {other:?}"),
+    }
+    dup_start_below[0].1 = 120;
+    assert!(validate_curve_above_factory(&dup_start_below, &dup_start_factory).is_ok());
 }
 
 #[test]

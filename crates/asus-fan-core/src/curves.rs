@@ -218,7 +218,7 @@ pub fn validate_curve(points: &[(i32, i32)]) -> Result<Vec<(i32, i32)>, AsusFanE
 /// When duplicate temperatures exist, returns the highest PWM at that exact temperature.
 pub fn interpolate_pwm(curve: &[(i32, i32)], temp_c: i32) -> Result<i32, AsusFanError> {
     let validated = validate_curve(curve)?;
-    if temp_c <= validated[0].0 {
+    if temp_c < validated[0].0 {
         return Ok(validated[0].1);
     }
     if temp_c >= validated[validated.len() - 1].0 {
