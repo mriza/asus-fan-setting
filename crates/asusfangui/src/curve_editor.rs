@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use asus_fan_core::controller::{CurvePointJson, StatusPayload};
 use asus_fan_core::curves::{
-    interpolate_pwm, min_allowed_pct_for_pwm, pct_to_pwm, validate_curve_above_factory,
-    ChannelCurves,
+    interpolate_pwm, min_allowed_pct_for_pwm, pct_to_pwm, pwm_to_pct, serialize_profile_export,
+    validate_curve_above_factory, ChannelCurves,
 };
 
 const MIN_TEMP_C: i32 = 0;
@@ -115,6 +115,11 @@ impl CurveEditorDraft {
     /// `(temp_c, pct)` points for `channel`.
     pub fn points(&self, channel: &str) -> Option<&[(i32, i32)]> {
         self.points.get(channel).map(Vec::as_slice)
+    }
+
+    /// Cached Factory Default `(temp_c, pwm)` points for `channel`.
+    pub fn factory_points(&self, channel: &str) -> Option<&[(i32, i32)]> {
+        self.factory_curves.get(channel).map(Vec::as_slice)
     }
 
     /// Minimum allowed integer percentage at `idx` required to meet the interpolated factory floor.
@@ -242,6 +247,134 @@ impl CurveEditorDraft {
         }
     }
 
+    /// Set point `idx` to the clamped `(target_temp, target_pct)` within monotonic neighbor bounds
+    /// and above the interpolated Factory Default floor evaluated at the new temperature.
+    /// Returns `false` leaving the point unchanged if the target is unreachable or invalid.
+    pub fn set_point_clamped(
+        &mut self,
+        channel: &str,
+        idx: usize,
+        target_temp: i32,
+        target_pct: i32,
+    ) -> bool {
+        let Some(factory) = self.factory_curves.get(channel) else {
+            return false;
+        };
+        let Some(pts) = self.points.get_mut(channel) else {
+            return false;
+        };
+        if idx >= pts.len() {
+            return false;
+        }
+
+        let (old_t, old_p) = pts[idx];
+        let min_t = if idx == 0 { MIN_TEMP_C } else { pts[idx - 1].0 };
+        let max_t = if idx + 1 >= pts.len() {
+            MAX_TEMP_C
+        } else {
+            pts[idx + 1].0
+        };
+        let new_t = target_temp.clamp(min_t, max_t);
+
+        let Ok(floor_pwm) = interpolate_pwm(factory, new_t) else {
+            return false;
+        };
+        let floor_pct = min_allowed_pct_for_pwm(floor_pwm);
+        let prev_p = if idx == 0 { MIN_PCT } else { pts[idx - 1].1 };
+        let max_p = if idx + 1 >= pts.len() {
+            MAX_PCT
+        } else {
+            pts[idx + 1].1
+        };
+        if floor_pct > max_p {
+            return false;
+        }
+        let min_p = prev_p.max(floor_pct);
+        if min_p > max_p {
+            return false;
+        }
+        let new_p = target_pct.clamp(min_p, max_p);
+        if (new_t, new_p) == (old_t, old_p) {
+            return false;
+        }
+        pts[idx] = (new_t, new_p);
+        true
+    }
+
+    /// Build a draft from imported PWM curves after strictly validating every channel
+    /// against `status`'s Factory Default floor. Lifts rounded `%` by `+1` whenever
+    /// `pct_to_pwm(pct)` would otherwise drop below the interpolated factory floor.
+    pub fn from_imported_curves(
+        imported: &ChannelCurves,
+        status: &StatusPayload,
+    ) -> Result<Self, String> {
+        let factory_map = status
+            .curves
+            .as_ref()
+            .and_then(|c| c.get("factory"))
+            .ok_or_else(|| "Factory Default curve is not available".to_string())?;
+
+        let channels: Vec<String> = if !status.channels.is_empty() {
+            status.channels.clone()
+        } else {
+            imported.keys().cloned().collect()
+        };
+        if channels.is_empty() {
+            return Err("No fan channels available".to_string());
+        }
+
+        let mut points = BTreeMap::new();
+        let mut factory_curves = BTreeMap::new();
+        for ch in &channels {
+            let factory_raw = factory_map
+                .get(ch)
+                .ok_or_else(|| format!("Missing Factory Default curve for {ch}"))?;
+            let candidate = imported
+                .get(ch)
+                .ok_or_else(|| format!("Missing imported curve for {ch}"))?;
+            let factory_pwm = to_pwm_points(factory_raw);
+            let validated = validate_curve_above_factory(candidate, &factory_pwm)
+                .map_err(|err| format!("{ch}: {err}"))?;
+
+            let mut pct_points = Vec::with_capacity(validated.len());
+            let mut prev_pct = MIN_PCT;
+            for &(temp_c, pwm) in &validated {
+                let mut pct = pwm_to_pct(pwm).map_err(|err| format!("{ch}: {err}"))?;
+                let floor_pwm =
+                    interpolate_pwm(&factory_pwm, temp_c).map_err(|err| format!("{ch}: {err}"))?;
+                let round_tripped = pct_to_pwm(pct).map_err(|err| format!("{ch}: {err}"))?;
+                if round_tripped < floor_pwm {
+                    pct = (pct + 1).min(MAX_PCT);
+                }
+                if pct < prev_pct {
+                    pct = prev_pct;
+                }
+                prev_pct = pct;
+                pct_points.push((temp_c, pct));
+            }
+
+            factory_curves.insert(ch.clone(), factory_pwm);
+            points.insert(ch.clone(), pct_points);
+        }
+
+        Ok(Self {
+            channels,
+            points,
+            factory_curves,
+        })
+    }
+
+    /// Validate the draft against `status` and serialize it as an exported profile JSON payload.
+    pub fn to_export_payload(
+        &self,
+        profile_name: &str,
+        status: &StatusPayload,
+    ) -> Result<Vec<u8>, String> {
+        let curves = self.to_pwm_curves(status)?;
+        serialize_profile_export(profile_name, &self.channels, &curves)
+            .map_err(|err| err.to_string())
+    }
+
     /// Convert the draft into PWM curves and strictly validate every channel against
     /// `status`'s `Factory Default` curve.
     pub fn to_pwm_curves(&self, status: &StatusPayload) -> Result<ChannelCurves, String> {
@@ -274,4 +407,35 @@ impl CurveEditorDraft {
 
         Ok(out)
     }
+}
+
+/// Format a user-facing feedback message from `asusfanctl save-profile` stdout JSON.
+pub fn format_save_profile_feedback(profile_label: &str, stdout: &str) -> String {
+    let status = serde_json::from_str::<serde_json::Value>(stdout)
+        .ok()
+        .and_then(|v| v.get("status").and_then(|s| s.as_str()).map(str::to_string));
+    match status.as_deref() {
+        Some("saved_and_applied") => format!("Saved and applied {profile_label} curve."),
+        Some("saved") => format!("Saved {profile_label} curve (not currently active)."),
+        _ => format!("Saved {profile_label} curve successfully."),
+    }
+}
+
+/// Return a comparable snapshot of `Factory Default` `(temp_c, pwm)` curves when initialized.
+pub fn factory_curves_fingerprint(
+    status: &StatusPayload,
+) -> Option<BTreeMap<String, Vec<(i32, i32)>>> {
+    if !status.initialized {
+        return None;
+    }
+    let factory = status.curves.as_ref()?.get("factory")?;
+    if factory.is_empty() {
+        return None;
+    }
+    Some(
+        factory
+            .iter()
+            .map(|(ch, pts)| (ch.clone(), to_pwm_points(pts)))
+            .collect(),
+    )
 }

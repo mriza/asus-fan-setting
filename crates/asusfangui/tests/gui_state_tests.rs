@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use asus_fan_core::controller::{CurvePointJson, StatusPayload};
+use asus_fan_core::curves::{
+    interpolate_pwm, parse_and_validate_profile_import, pct_to_pwm, ChannelCurves,
+};
 use asus_fan_core::event_log::{LogEntry, LogLevel};
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
@@ -15,9 +18,17 @@ use asusfangui::app::{
     MODE_OPTIONS, SETTINGS_WINDOW_HEIGHT_PX, SETTINGS_WINDOW_WIDTH_PX, WINDOW_INITIAL_HEIGHT_PX,
     WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
 };
-use asusfangui::curve_editor::CurveEditorDraft;
+use asusfangui::curve_canvas::{
+    compute_plot_rect, data_to_plot, forbidden_floor_polygon, hit_test_point, plot_to_data,
+    HIT_RADIUS_PX, PCT_MAX, PCT_MIN, PLOT_PAD_BOTTOM, PLOT_PAD_LEFT, PLOT_PAD_RIGHT, PLOT_PAD_TOP,
+    TEMP_MAX, TEMP_MIN,
+};
+use asusfangui::curve_editor::{
+    factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
+};
 use asusfangui::logs_model::{
-    filter_entries, format_timestamp_short, latest_alert_level, LogFilter,
+    can_clear_logs, filter_entries, format_entries_for_copy, format_timestamp_short,
+    latest_alert_level, LogFilter,
 };
 use asusfangui::settings_store::{
     load_settings, save_settings, GuiSettings, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
@@ -577,4 +588,283 @@ fn three_mode_mapping_roundtrips_all_seven_modes() {
         split_user_mode(Some("unknown"), "invalid"),
         (MainModeChoice::Factory, "balanced".to_string())
     );
+}
+
+#[test]
+fn curve_canvas_coordinate_transforms_hit_test_and_forbidden_polygon() {
+    assert_eq!(TEMP_MIN, 0.0);
+    assert_eq!(TEMP_MAX, 105.0);
+    assert_eq!(PCT_MIN, 0.0);
+    assert_eq!(PCT_MAX, 100.0);
+    assert_eq!(PLOT_PAD_LEFT, 40.0);
+    assert_eq!(PLOT_PAD_RIGHT, 16.0);
+    assert_eq!(PLOT_PAD_TOP, 14.0);
+    assert_eq!(PLOT_PAD_BOTTOM, 26.0);
+    assert_eq!(HIT_RADIUS_PX, 14.0);
+
+    let plot = compute_plot_rect(10.0, 20.0, 596.0, 250.0);
+    assert_eq!(plot.x, 50.0);
+    assert_eq!(plot.y, 34.0);
+    assert_eq!(plot.w, 540.0);
+    assert_eq!(plot.h, 210.0);
+
+    let tiny = compute_plot_rect(5.0, 6.0, 10.0, 10.0);
+    assert!(tiny.w >= 1.0 && tiny.h >= 1.0);
+    assert_eq!(tiny.w, 1.0);
+    assert_eq!(tiny.h, 1.0);
+
+    // Corners
+    let (bl_x, bl_y) = data_to_plot(plot, 0.0, 0.0);
+    assert!((bl_x - plot.x).abs() < 1e-4);
+    assert!((bl_y - (plot.y + plot.h)).abs() < 1e-4);
+
+    let (tr_x, tr_y) = data_to_plot(plot, 105.0, 100.0);
+    assert!((tr_x - (plot.x + plot.w)).abs() < 1e-4);
+    assert!((tr_y - plot.y).abs() < 1e-4);
+
+    // Round-trip corners and exact midpoint
+    for (t, p) in [(0, 0), (42, 50), (63, 75), (105, 100)] {
+        let (px, py) = data_to_plot(plot, t as f32, p as f32);
+        assert_eq!(plot_to_data(plot, px, py), (t, p));
+    }
+
+    // Clamp out-of-bounds pixels
+    assert_eq!(
+        plot_to_data(plot, plot.x - 100.0, plot.y + plot.h + 100.0),
+        (0, 0)
+    );
+    assert_eq!(
+        plot_to_data(plot, plot.x + plot.w + 100.0, plot.y - 100.0),
+        (105, 100)
+    );
+
+    // Hit testing: inside radius, outside radius, closest wins, tie-break lowest index
+    let pts = [(30, 20), (50, 50), (50, 50), (80, 90)];
+    let (p0x, p0y) = data_to_plot(plot, 30.0, 20.0);
+    assert_eq!(hit_test_point(plot, &pts, p0x + 10.0, p0y), Some(0));
+    assert_eq!(hit_test_point(plot, &pts, p0x + 15.0, p0y), None);
+
+    let (p1x, p1y) = data_to_plot(plot, 50.0, 50.0);
+    assert_eq!(hit_test_point(plot, &pts, p1x, p1y), Some(1));
+
+    let (p3x, p3y) = data_to_plot(plot, 80.0, 90.0);
+    assert_eq!(hit_test_point(plot, &pts, p3x - 2.0, p3y + 1.0), Some(3));
+
+    // Forbidden floor polygon
+    let factory = [(30, 51), (60, 128), (88, 255)];
+    let poly = forbidden_floor_polygon(plot, &factory);
+    assert_eq!(poly.len(), 7);
+    assert_eq!(poly[0], (plot.x, plot.y + plot.h));
+    let expected_start = data_to_plot(plot, 0.0, 51.0 * 100.0 / 255.0);
+    assert!((poly[1].0 - expected_start.0).abs() < 1e-4);
+    assert!((poly[1].1 - expected_start.1).abs() < 1e-4);
+    let expected_mid = data_to_plot(plot, 60.0, 128.0 * 100.0 / 255.0);
+    assert!((poly[3].0 - expected_mid.0).abs() < 1e-4);
+    assert!((poly[3].1 - expected_mid.1).abs() < 1e-4);
+    let expected_end = data_to_plot(plot, 105.0, 100.0);
+    assert!((poly[5].0 - expected_end.0).abs() < 1e-4);
+    assert!((poly[5].1 - expected_end.1).abs() < 1e-4);
+    assert_eq!(poly[6], (plot.x + plot.w, plot.y + plot.h));
+    assert!(forbidden_floor_polygon(plot, &[]).is_empty());
+}
+
+fn make_editor_status() -> StatusPayload {
+    let factory_pts = vec![
+        pt(30, 0, 0),
+        pt(40, 51, 20),
+        pt(50, 128, 50),
+        pt(58, 195, 76),
+        pt(65, 217, 85),
+        pt(72, 230, 90),
+        pt(80, 242, 95),
+        pt(88, 255, 100),
+    ];
+    let user1_pts = vec![
+        pt(30, 51, 20),
+        pt(40, 77, 30),
+        pt(50, 128, 50),
+        pt(58, 195, 76),
+        pt(65, 230, 90),
+        pt(72, 242, 95),
+        pt(80, 255, 100),
+        pt(88, 255, 100),
+    ];
+
+    let mut curves = BTreeMap::new();
+    curves.insert(
+        "factory".to_string(),
+        BTreeMap::from([("pwm1".to_string(), factory_pts)]),
+    );
+    curves.insert(
+        "user1".to_string(),
+        BTreeMap::from([("pwm1".to_string(), user1_pts)]),
+    );
+
+    let mut status = make_status(&["pwm1"], "balanced");
+    status.user_mode = Some("user1".to_string());
+    status.curves = Some(curves);
+    status
+}
+
+#[test]
+fn set_point_clamped_enforces_monotonic_temp_and_sloped_factory_floor() {
+    let status = make_editor_status();
+    let mut draft = CurveEditorDraft::from_status("user1", &status).expect("draft");
+    assert_eq!(
+        draft.factory_points("pwm1"),
+        Some(
+            &[
+                (30, 0),
+                (40, 51),
+                (50, 128),
+                (58, 195),
+                (65, 217),
+                (72, 230),
+                (80, 242),
+                (88, 255),
+            ][..]
+        )
+    );
+
+    // Drag temp beyond neighbor bounds: idx 1 clamped to [30..=50].
+    assert!(draft.set_point_clamped("pwm1", 1, 10, 30));
+    assert_eq!(draft.points("pwm1").expect("pts")[1], (30, 30));
+
+    // Drag along rising factory slope: moving idx 1 to temp 48°C (floor > 30%) lifts pct.
+    assert!(draft.set_point_clamped("pwm1", 1, 48, 30));
+    let (new_t, new_p) = draft.points("pwm1").expect("pts")[1];
+    assert_eq!(new_t, 48);
+    let expected_floor = draft.factory_floor_pct("pwm1", 1).expect("floor");
+    assert!(expected_floor > 30);
+    assert_eq!(new_p, expected_floor);
+    assert!(!draft.has_any_violation());
+
+    // Guard against floor_pct(new_t) > pts[idx + 1].1 (e.g. if neighbor was dragged/stepped
+    // into a violating state where floor(58) = 77% > pts[2].1 = 50%).
+    assert!(draft.set_point_clamped("pwm1", 1, 40, 30));
+    draft.step_temp("pwm1", 2, 8); // moves idx 2 from 50°C to 58°C while pct remains 50%
+    assert!(draft.row_violation("pwm1", 2).is_some());
+    let before = draft.points("pwm1").expect("pts")[1];
+    assert_eq!(before, (40, 30));
+    assert!(!draft.set_point_clamped("pwm1", 1, 55, 40));
+    assert_eq!(draft.points("pwm1").expect("pts")[1], before);
+    assert!(draft.row_violation("pwm1", 1).is_none());
+}
+
+#[test]
+fn from_imported_curves_rejects_below_factory_and_handles_rounding_lift() {
+    let status = make_editor_status();
+    let factory_pwm = vec![
+        (30, 0),
+        (40, 51),
+        (50, 128),
+        (58, 195),
+        (65, 217),
+        (72, 230),
+        (80, 242),
+        (88, 255),
+    ];
+
+    // Below-factory PWM import must be rejected.
+    let mut bad = ChannelCurves::new();
+    bad.insert(
+        "pwm1".to_string(),
+        vec![
+            (30, 0),
+            (40, 51),
+            (50, 120), // below 128
+            (58, 195),
+            (65, 217),
+            (72, 230),
+            (80, 242),
+            (88, 255),
+        ],
+    );
+    assert!(CurveEditorDraft::from_imported_curves(&bad, &status).is_err());
+
+    // Exact factory PWM import succeeds and lifts rounding-sensitive point (pwm=195 -> 77%).
+    let mut exact = ChannelCurves::new();
+    exact.insert("pwm1".to_string(), factory_pwm.clone());
+    let draft = CurveEditorDraft::from_imported_curves(&exact, &status).expect("valid import");
+    let pts = draft.points("pwm1").expect("pts");
+    assert_eq!(pts[3], (58, 77));
+    for &(temp_c, pct) in pts {
+        let floor_pwm = interpolate_pwm(&factory_pwm, temp_c).expect("floor");
+        let actual_pwm = pct_to_pwm(pct).expect("pwm");
+        assert!(
+            actual_pwm >= floor_pwm,
+            "temp={temp_c} pct={pct} actual_pwm={actual_pwm} < floor_pwm={floor_pwm}"
+        );
+    }
+    assert!(!draft.has_any_violation());
+
+    // to_export_payload round-trips through core parser & validator.
+    let bytes = draft
+        .to_export_payload("user1", &status)
+        .expect("export payload");
+    let factory_map = ChannelCurves::from([("pwm1".to_string(), factory_pwm)]);
+    let parsed = parse_and_validate_profile_import(&bytes, &["pwm1".to_string()], &factory_map)
+        .expect("core import validation");
+    assert_eq!(parsed.name, "user1");
+    assert_eq!(parsed.channels, vec!["pwm1".to_string()]);
+    assert_eq!(parsed.curves["pwm1"][3], (58, 196));
+}
+
+#[test]
+fn save_profile_feedback_and_factory_fingerprint() {
+    let applied =
+        format_save_profile_feedback("User 1", r#"{"ok":true,"status":"saved_and_applied"}"#);
+    assert!(applied.contains("applied"), "got: {applied}");
+
+    let saved_only = format_save_profile_feedback("User 1", r#"{"ok":true,"status":"saved"}"#);
+    assert!(
+        saved_only.contains("not currently active"),
+        "got: {saved_only}"
+    );
+
+    let fallback = format_save_profile_feedback("User 1", "non-json");
+    assert_eq!(fallback, "Saved User 1 curve successfully.");
+
+    let mut status = make_editor_status();
+    let fp1 = factory_curves_fingerprint(&status).expect("fp1");
+
+    // Mutate one factory point -> fingerprint changes.
+    status
+        .curves
+        .as_mut()
+        .unwrap()
+        .get_mut("factory")
+        .unwrap()
+        .get_mut("pwm1")
+        .unwrap()[0]
+        .pwm = 10;
+    let fp2 = factory_curves_fingerprint(&status).expect("fp2");
+    assert_ne!(fp1, fp2);
+
+    // Uninitialized or missing factory curve -> None.
+    status.initialized = false;
+    assert_eq!(factory_curves_fingerprint(&status), None);
+
+    status.initialized = true;
+    status.curves = None;
+    assert_eq!(factory_curves_fingerprint(&status), None);
+}
+
+#[test]
+fn logs_model_copy_formatter_and_clear_enable_guard() {
+    assert_eq!(format_entries_for_copy(&[], |s| s.to_string()), "");
+
+    let e1 = make_entry("2026-12-25T10:00:00Z", LogLevel::Error, "sync", "boom");
+    let e2 = make_entry("2026-12-25T09:59:00Z", LogLevel::Warn, "watch", "slow");
+    let text = format_entries_for_copy(&[&e1, &e2], |ts| format!("LOCAL({ts})"));
+    assert_eq!(
+        text,
+        "LOCAL(2026-12-25T10:00:00Z) [ERROR] cli sync: boom\nLOCAL(2026-12-25T09:59:00Z) [WARN] cli watch: slow"
+    );
+
+    assert!(!can_clear_logs(true, None, false));
+    assert!(!can_clear_logs(true, Some(0), false));
+    assert!(can_clear_logs(true, Some(42), false));
+    assert!(!can_clear_logs(false, Some(42), true));
+    assert!(can_clear_logs(false, None, false));
 }

@@ -60,3 +60,31 @@ pub fn format_timestamp_short(rfc3339: &str) -> String {
         rfc3339.to_string()
     }
 }
+
+/// Format filtered event log entries as plain-text lines for clipboard copy.
+pub fn format_entries_for_copy(entries: &[&LogEntry], fmt_ts: impl Fn(&str) -> String) -> String {
+    entries
+        .iter()
+        .map(|entry| {
+            let level = match entry.level {
+                LogLevel::Info => "INFO",
+                LogLevel::Warn => "WARN",
+                LogLevel::Error => "ERROR",
+            };
+            format!(
+                "{} [{level}] {} {}: {}",
+                fmt_ts(&entry.timestamp),
+                entry.source,
+                entry.action,
+                entry.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Return `true` when the `Clear` button should be enabled.
+/// Keeps `Clear` enabled if the log file on disk is non-empty even when zero entries parsed.
+pub fn can_clear_logs(entries_empty: bool, file_len: Option<u64>, clearing: bool) -> bool {
+    !clearing && (!entries_empty || file_len.is_some_and(|n| n > 0))
+}
