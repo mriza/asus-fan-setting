@@ -11,7 +11,7 @@ pub enum LogFilter {
 }
 
 /// Filter event log entries while preserving their newest-first ordering.
-pub fn filter_entries<'a>(entries: &'a [LogEntry], filter: LogFilter) -> Vec<&'a LogEntry> {
+pub fn filter_entries(entries: &[LogEntry], filter: LogFilter) -> Vec<&LogEntry> {
     entries
         .iter()
         .filter(|entry| match filter {
