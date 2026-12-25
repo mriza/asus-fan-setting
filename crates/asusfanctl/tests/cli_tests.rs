@@ -1,0 +1,378 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use asus_fan_core::error::AsusFanError;
+use asusfanctl::{enforce_sudo_privilege_boundary, run_with, sanitize_env_map};
+use serde_json::Value;
+use tempfile::TempDir;
+
+const SAMPLE_CURVE_1: [(i32, i32); 8] = [
+    (20, 28),
+    (48, 40),
+    (51, 48),
+    (54, 58),
+    (57, 71),
+    (61, 102),
+    (65, 119),
+    (98, 135),
+];
+
+const SAMPLE_CURVE_2: [(i32, i32); 8] = [
+    (20, 35),
+    (48, 53),
+    (51, 63),
+    (54, 71),
+    (57, 86),
+    (61, 112),
+    (65, 130),
+    (98, 155),
+];
+
+struct FakeSysfs {
+    _tmp: TempDir,
+    state_dir: PathBuf,
+    hw_curve: PathBuf,
+    hw_rpm: PathBuf,
+    profile_file: PathBuf,
+    sensor_root: PathBuf,
+    pci_root: PathBuf,
+}
+
+impl FakeSysfs {
+    fn new(power_mode: &str) -> Self {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+
+        let state_dir = root.join("state");
+        let hwmon_root = root.join("hwmon_root");
+        let hw_rpm = hwmon_root.join("hwmon7");
+        fs::create_dir_all(&hw_rpm).unwrap();
+        fs::write(hw_rpm.join("name"), "asus\n").unwrap();
+        fs::write(hw_rpm.join("fan1_input"), "2400\n").unwrap();
+        fs::write(hw_rpm.join("fan2_input"), "2700\n").unwrap();
+
+        let hw_curve = hwmon_root.join("hwmon8");
+        fs::create_dir_all(&hw_curve).unwrap();
+        fs::write(hw_curve.join("name"), "asus_custom_fan_curve\n").unwrap();
+        for (ch, pts) in [("pwm1", &SAMPLE_CURVE_1), ("pwm2", &SAMPLE_CURVE_2)] {
+            for (idx, (t, p)) in pts.iter().enumerate() {
+                let point = idx + 1;
+                fs::write(hw_curve.join(format!("{ch}_auto_point{point}_temp")), format!("{t}\n"))
+                    .unwrap();
+                fs::write(hw_curve.join(format!("{ch}_auto_point{point}_pwm")), format!("{p}\n"))
+                    .unwrap();
+            }
+            fs::write(hw_curve.join(format!("{ch}_enable")), "2\n").unwrap();
+        }
+
+        let profile_file = root.join("platform_profile");
+        fs::write(&profile_file, format!("{power_mode}\n")).unwrap();
+
+        let sensor_root = root.join("sensors");
+        let cpu_sensor = sensor_root.join("hwmon0");
+        fs::create_dir_all(&cpu_sensor).unwrap();
+        fs::write(cpu_sensor.join("name"), "k10temp\n").unwrap();
+        fs::write(cpu_sensor.join("temp1_label"), "Tctl\n").unwrap();
+        fs::write(cpu_sensor.join("temp1_input"), "54000\n").unwrap();
+
+        let pci_root = root.join("pci");
+        fs::create_dir_all(&pci_root).unwrap();
+
+        Self {
+            _tmp: tmp,
+            state_dir,
+            hw_curve,
+            hw_rpm,
+            profile_file,
+            sensor_root,
+            pci_root,
+        }
+    }
+
+    fn apply_env(&self, cmd: &mut Command) {
+        cmd.env("ASUS_FAN_HWMON_DIR", &self.hw_curve)
+            .env("ASUS_FAN_RPM_HWMON_DIR", &self.hw_rpm)
+            .env("ASUS_FAN_PLATFORM_PROFILE_FILE", &self.profile_file)
+            .env("ASUS_FAN_SENSOR_HWMON_ROOT", &self.sensor_root)
+            .env("ASUS_FAN_PCI_ROOT", &self.pci_root);
+    }
+}
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_asusfanctl")
+}
+
+fn run_ctl(sysfs: &FakeSysfs, args: &[&str]) -> Output {
+    let mut cmd = Command::new(bin_path());
+    sysfs.apply_env(&mut cmd);
+    cmd.args(args).output().expect("execute asusfanctl")
+}
+
+fn parse_json_stdout(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "expected success, got status {:?}, stdout={}, stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON")
+}
+
+#[test]
+fn cli_version_flag_outputs_0_3_0() {
+    let out = Command::new(bin_path())
+        .arg("--version")
+        .output()
+        .expect("execute asusfanctl --version");
+    assert!(out.status.success(), "--version must exit 0");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("0.3.0"),
+        "expected 0.3.0 in --version output, got: {stdout:?}"
+    );
+}
+
+#[test]
+fn cli_status_uninit_outputs_valid_json() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let out = run_ctl(&sysfs, &["--state-dir", &state_arg, "status"]);
+    let json = parse_json_stdout(&out);
+
+    assert_eq!(json["initialized"], Value::Bool(false));
+    assert_eq!(json["version"], Value::String("0.3.0".to_string()));
+    assert_eq!(
+        json["channels"],
+        serde_json::json!(["pwm1", "pwm2"])
+    );
+    assert!(json.get("temperatures").is_some());
+    assert_eq!(json["temperatures"]["cpu_c"], serde_json::json!(54.0));
+}
+
+#[test]
+fn cli_full_lifecycle_json_roundtrip() {
+    let sysfs = FakeSysfs::new("power-saver");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+
+    let setup = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "setup"]));
+    assert_eq!(setup["ok"], Value::Bool(true));
+    assert_eq!(setup["action"], Value::String("setup".to_string()));
+    assert_eq!(setup["mode"], Value::String("factory".to_string()));
+
+    let auto_res = parse_json_stdout(&run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "set-mode", "auto"],
+    ));
+    assert_eq!(auto_res["ok"], Value::Bool(true));
+    assert_eq!(auto_res["mode"], Value::String("auto".to_string()));
+    assert_eq!(
+        auto_res["effective_profile"],
+        Value::String("quiet".to_string())
+    );
+
+    let perf_res = parse_json_stdout(&run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "set-mode", "performance"],
+    ));
+    assert_eq!(perf_res["ok"], Value::Bool(true));
+    assert_eq!(
+        perf_res["effective_profile"],
+        Value::String("performance".to_string())
+    );
+
+    // Simulate kernel drift back to enable=2
+    fs::write(sysfs.hw_curve.join("pwm1_enable"), "2\n").unwrap();
+    let sync_res = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "sync"]));
+    assert_eq!(sync_res["ok"], Value::Bool(true));
+    assert_eq!(sync_res["status"], Value::String("applied".to_string()));
+    assert_eq!(
+        fs::read_to_string(sysfs.hw_curve.join("pwm1_enable"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+
+    let status = parse_json_stdout(&run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "status", "--with-curves"],
+    ));
+    assert_eq!(status["initialized"], Value::Bool(true));
+    assert_eq!(status["user_mode"], Value::String("performance".to_string()));
+    assert_eq!(
+        status["effective_profile"],
+        Value::String("performance".to_string())
+    );
+    assert!(status["curves"]["factory"]["pwm1"].is_array());
+    assert!(status["curves"]["performance"]["pwm2"].is_array());
+
+    let reset = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "reset"]));
+    assert_eq!(reset["ok"], Value::Bool(true));
+    assert_eq!(reset["action"], Value::String("reset".to_string()));
+    assert_eq!(
+        fs::read_to_string(sysfs.hw_curve.join("pwm1_enable"))
+            .unwrap()
+            .trim(),
+        "2"
+    );
+    assert!(sysfs.state_dir.join("factory_default.json").exists());
+    assert!(!sysfs.state_dir.join("config.json").exists());
+}
+
+#[test]
+fn cli_invalid_mode_returns_exit_2_json_stderr() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+
+    let out = run_ctl(&sysfs, &["--state-dir", &state_arg, "set-mode", "warp-speed"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "stderr-only on error");
+
+    let err_json: Value =
+        serde_json::from_slice(&out.stderr).expect("stderr must be valid JSON on error");
+    assert_eq!(err_json["ok"], Value::Bool(false));
+    assert_eq!(err_json["error"], Value::String("InvalidMode".to_string()));
+    assert!(err_json["message"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn cli_sudo_guard_rejects_state_dir_and_ignores_env_overrides() {
+    let err = enforce_sudo_privilege_boundary(0, Some("alice"), true)
+        .expect_err("root + non-root SUDO_USER + --state-dir must be rejected");
+    assert!(matches!(err, AsusFanError::PrivilegeError(_)));
+
+    assert!(enforce_sudo_privilege_boundary(0, Some("alice"), false).is_ok());
+    assert!(enforce_sudo_privilege_boundary(1000, None, true).is_ok());
+    assert!(enforce_sudo_privilege_boundary(0, None, true).is_ok());
+    assert!(enforce_sudo_privilege_boundary(0, Some("root"), true).is_ok());
+
+    let mut env = HashMap::from([
+        ("PATH".to_string(), "/usr/bin".to_string()),
+        ("SUDO_USER".to_string(), "alice".to_string()),
+        ("ASUS_FAN_STATE_DIR".to_string(), "/tmp/evil-state".to_string()),
+        ("ASUS_FAN_HWMON_DIR".to_string(), "/tmp/evil-hwmon".to_string()),
+        ("ASUS_FAN_RPM_HWMON_DIR".to_string(), "/tmp/evil-rpm".to_string()),
+        ("ASUS_FAN_POWER_MODE".to_string(), "quiet".to_string()),
+        (
+            "ASUS_FAN_PLATFORM_PROFILE_FILE".to_string(),
+            "/tmp/evil-prof".to_string(),
+        ),
+        (
+            "ASUS_FAN_SENSOR_HWMON_ROOT".to_string(),
+            "/tmp/evil-sensors".to_string(),
+        ),
+        ("ASUS_FAN_PCI_ROOT".to_string(), "/tmp/evil-pci".to_string()),
+        ("ASUS_FAN_DRY_RUN".to_string(), "1".to_string()),
+    ]);
+
+    sanitize_env_map(&mut env, 0, Some("alice"));
+    assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    assert_eq!(env.get("SUDO_USER").map(String::as_str), Some("alice"));
+    for key in [
+        "ASUS_FAN_STATE_DIR",
+        "ASUS_FAN_HWMON_DIR",
+        "ASUS_FAN_RPM_HWMON_DIR",
+        "ASUS_FAN_POWER_MODE",
+        "ASUS_FAN_PLATFORM_PROFILE_FILE",
+        "ASUS_FAN_SENSOR_HWMON_ROOT",
+        "ASUS_FAN_PCI_ROOT",
+        "ASUS_FAN_DRY_RUN",
+    ] {
+        assert!(!env.contains_key(key), "{key} must be stripped under sudo");
+    }
+
+    // Non-root invocations keep test override variables intact.
+    let mut non_root_env = HashMap::from([(
+        "ASUS_FAN_STATE_DIR".to_string(),
+        "/tmp/test-state".to_string(),
+    )]);
+    sanitize_env_map(&mut non_root_env, 1000, None);
+    assert!(non_root_env.contains_key("ASUS_FAN_STATE_DIR"));
+
+    // End-to-end run_with rejects --state-dir under sudo with exit 2.
+    let exit_code = run_with(
+        ["asusfanctl", "--state-dir", "/tmp/evil", "status"],
+        0,
+        Some("alice"),
+    );
+    assert_eq!(exit_code, 2);
+}
+
+#[test]
+fn cli_self_update_accepts_no_url_or_path_flags() {
+    let out = Command::new(bin_path())
+        .args(["self-update", "--url", "http://evil"])
+        .output()
+        .expect("execute asusfanctl self-update --url");
+    assert_eq!(out.status.code(), Some(2));
+
+    let out_path = Command::new(bin_path())
+        .args(["self-update", "--path", "/tmp/evil.tar.gz"])
+        .output()
+        .expect("execute asusfanctl self-update --path");
+    assert_eq!(out_path.status.code(), Some(2));
+}
+
+#[test]
+fn cli_self_update_requires_root_and_sudo_user() {
+    if unsafe { libc::geteuid() } != 0 {
+        let out = Command::new(bin_path())
+            .arg("self-update")
+            .output()
+            .expect("execute asusfanctl self-update");
+        assert_eq!(out.status.code(), Some(2));
+        let err_json: Value =
+            serde_json::from_slice(&out.stderr).expect("stderr must be valid JSON");
+        assert_eq!(err_json["ok"], Value::Bool(false));
+        assert_eq!(
+            err_json["error"],
+            Value::String("PrivilegeError".to_string())
+        );
+    }
+}
+
+#[test]
+fn cli_watch_exits_cleanly_on_sigterm() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let _ = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "setup"]));
+
+    let mut cmd = Command::new(bin_path());
+    sysfs.apply_env(&mut cmd);
+    let mut child = cmd
+        .env("PATH", "")
+        .args([
+            "--state-dir",
+            &state_arg,
+            "watch",
+            "--debounce-ms",
+            "50",
+            "--poll-ms",
+            "100",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn watch");
+
+    thread::sleep(Duration::from_millis(150));
+    let pid = child.id() as libc::pid_t;
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let status = loop {
+        if let Some(st) = child.try_wait().expect("try_wait") {
+            break st;
+        }
+        assert!(Instant::now() < deadline, "watch did not exit on SIGTERM");
+        thread::sleep(Duration::from_millis(25));
+    };
+
+    assert!(status.success(), "watch should exit 0 on SIGTERM, got {:?}", status.code());
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/asus-fan-core"]
+members = ["crates/asus-fan-core", "crates/asusfanctl"]
 
 [workspace.package]
 version = "0.3.0"
