@@ -138,10 +138,7 @@ impl FanWatcher {
     /// Override the ordered list of fallback D-Bus monitor commands.
     pub fn with_dbus_commands(mut self, cmds: Vec<Vec<String>>) -> Self {
         self.dbus_cmd_configured = true;
-        self.dbus_cmds = cmds
-            .into_iter()
-            .filter(|parts| !parts.is_empty())
-            .collect();
+        self.dbus_cmds = cmds.into_iter().filter(|parts| !parts.is_empty()).collect();
         self
     }
 
@@ -261,8 +258,7 @@ impl FanWatcher {
         if let Err(exc) = self.controller.sync_with_error_logging(false) {
             let msg = exc.to_string();
             eprintln!("WARN: initial watcher sync failed: {msg}");
-            self.controller
-                .log_event_as(LogLevel::Error, "watch", "sync", &msg);
+            self.controller.log_event_as(LogLevel::Error, "watch", "sync", &msg);
             last_sync_error = Some(msg);
         }
 
@@ -380,8 +376,7 @@ impl FanWatcher {
                     let msg = exc.to_string();
                     eprintln!("WARN: watcher sync failed: {msg}");
                     if last_sync_error.as_deref() != Some(&msg) {
-                        self.controller
-                            .log_event_as(LogLevel::Error, "watch", "sync", &msg);
+                        self.controller.log_event_as(LogLevel::Error, "watch", "sync", &msg);
                         last_sync_error = Some(msg);
                     }
                 }

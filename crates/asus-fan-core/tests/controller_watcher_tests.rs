@@ -747,10 +747,7 @@ fn save_custom_profile_validates_floor_channels_and_active_apply() {
         controller.save_custom_profile("user1", &missing_ch),
         Err(AsusFanError::InvalidCurve(_))
     ));
-    assert_eq!(
-        fs::read_to_string(state_store.profiles_file()).unwrap(),
-        profiles_before
-    );
+    assert_eq!(fs::read_to_string(state_store.profiles_file()).unwrap(), profiles_before);
 
     // Extra channel rejected
     let mut extra_ch = valid_v1.clone();
@@ -759,10 +756,7 @@ fn save_custom_profile_validates_floor_channels_and_active_apply() {
         controller.save_custom_profile("user1", &extra_ch),
         Err(AsusFanError::InvalidCurve(_))
     ));
-    assert_eq!(
-        fs::read_to_string(state_store.profiles_file()).unwrap(),
-        profiles_before
-    );
+    assert_eq!(fs::read_to_string(state_store.profiles_file()).unwrap(), profiles_before);
 
     // 1 PWM below factory floor rejected, logs Error, leaves profiles.json and hwmon unchanged
     let mut below_floor = valid_v1.clone();
@@ -779,10 +773,7 @@ fn save_custom_profile_validates_floor_channels_and_active_apply() {
         controller.save_custom_profile("user1", &below_floor),
         Err(AsusFanError::InvalidCurve(_))
     ));
-    assert_eq!(
-        fs::read_to_string(state_store.profiles_file()).unwrap(),
-        profiles_before
-    );
+    assert_eq!(fs::read_to_string(state_store.profiles_file()).unwrap(), profiles_before);
     assert_eq!(read_channel_curve(&device, "pwm1").unwrap(), pwm1_before);
     let errors_after = controller
         .event_log()
@@ -802,10 +793,7 @@ fn save_custom_profile_validates_floor_channels_and_active_apply() {
     assert_eq!(saved_inactive.mode.as_deref(), Some("balanced"));
     assert_eq!(saved_inactive.effective_profile.as_deref(), Some("user1"));
     assert!(saved_inactive.hwmon_path.is_none());
-    assert_eq!(
-        state_store.load_profiles().unwrap().profiles["user1"],
-        valid_v1
-    );
+    assert_eq!(state_store.load_profiles().unwrap().profiles["user1"], valid_v1);
     let latest = controller.event_log().read_recent(1);
     assert_eq!(latest[0].level, LogLevel::Info);
     assert_eq!(latest[0].source, "gui");
@@ -837,10 +825,7 @@ fn save_custom_profile_validates_floor_channels_and_active_apply() {
     assert_eq!(saved_active.mode.as_deref(), Some("user1"));
     assert_eq!(saved_active.effective_profile.as_deref(), Some("user1"));
     assert!(saved_active.hwmon_path.is_some());
-    assert_eq!(
-        state_store.load_profiles().unwrap().profiles["user1"],
-        valid_v2
-    );
+    assert_eq!(state_store.load_profiles().unwrap().profiles["user1"], valid_v2);
     assert_eq!(read_enable(&device, "pwm1").unwrap(), 1);
     assert_eq!(read_channel_curve(&device, "pwm1").unwrap(), valid_v2["pwm1"]);
     assert_eq!(read_channel_curve(&device, "pwm2").unwrap(), valid_v2["pwm2"]);
@@ -888,14 +873,7 @@ fn controller_logs_profile_changes_skips_status_skipped_uninit_and_dry_run() {
     // status(true) returns all 6 profiles and writes no logs
     let st = controller.status(true);
     let curves = st.curves.expect("curves should be returned");
-    for name in [
-        "factory",
-        "quiet",
-        "balanced",
-        "performance",
-        "user1",
-        "user2",
-    ] {
+    for name in ["factory", "quiet", "balanced", "performance", "user1", "user2"] {
         assert!(curves.contains_key(name), "missing profile {name}");
     }
     assert_eq!(controller.event_log().read_recent(50).len(), 1);
@@ -906,9 +884,7 @@ fn controller_logs_profile_changes_skips_status_skipped_uninit_and_dry_run() {
         ("pwm2".to_string(), lift_curve(&SAMPLE_CURVE_2, 25)),
     ]);
     dry_controller.set_mode("auto").unwrap();
-    dry_controller
-        .save_custom_profile("user1", &valid_curves)
-        .unwrap();
+    dry_controller.save_custom_profile("user1", &valid_curves).unwrap();
     dry_controller.sync().unwrap();
     dry_controller.reset().unwrap();
     assert_eq!(controller.event_log().read_recent(50).len(), 1);
@@ -944,9 +920,7 @@ fn watcher_deduplicates_persistent_sync_errors_per_episode() {
         .with_log_source("watch")
         .with_hwmon_discoverer(Arc::new(move || {
             if fail_flag.load(Ordering::Acquire) {
-                Err(AsusFanError::HwmonNotFound(
-                    "simulated hwmon outage".to_string(),
-                ))
+                Err(AsusFanError::HwmonNotFound("simulated hwmon outage".to_string()))
             } else {
                 discover_hwmon(&good_root, &HashMap::new())
             }
@@ -958,12 +932,8 @@ fn watcher_deduplicates_persistent_sync_errors_per_episode() {
     let event_log = controller.event_log().clone();
     fail_hwmon.store(true, Ordering::Release);
 
-    let watcher = FanWatcher::new(
-        controller,
-        Duration::from_millis(20),
-        Duration::from_millis(50),
-    )
-    .with_dbus_cmd(None);
+    let watcher = FanWatcher::new(controller, Duration::from_millis(20), Duration::from_millis(50))
+        .with_dbus_cmd(None);
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop);
@@ -1047,11 +1017,7 @@ fn watcher_dbus_warn_rules() {
     )
     .with_dbus_commands(vec![
         vec!["sh".to_string(), "-c".to_string(), "exit 1".to_string()],
-        vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            "exec sleep 30".to_string(),
-        ],
+        vec!["sh".to_string(), "-c".to_string(), "exec sleep 30".to_string()],
     ]);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop);
