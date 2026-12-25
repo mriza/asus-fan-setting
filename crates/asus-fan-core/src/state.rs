@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 
-use crate::curves::{validate_curve, CUSTOM_PROFILE_NAMES};
+use crate::curves::{validate_curve, ProfileCurves, CUSTOM_PROFILE_NAMES};
 use crate::error::AsusFanError;
 use crate::hwmon::sort_channel_names;
 use crate::power_mode::USER_MODES;
@@ -39,7 +39,7 @@ pub struct ProfilesState {
     pub generated_at: String,
     #[serde(default)]
     pub channels: Vec<String>,
-    pub profiles: BTreeMap<String, BTreeMap<String, Vec<(i32, i32)>>>,
+    pub profiles: ProfileCurves,
 }
 
 /// Persisted active user mode configuration.
@@ -188,6 +188,7 @@ impl StateStore {
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .mode(0o644)
             .open(self.lock_file())?;
         let fd = file.as_raw_fd();
@@ -299,12 +300,8 @@ impl StateStore {
     }
 
     /// Persist `profiles.json` atomically and return the validated profiles state.
-    pub fn save_profiles(
-        &self,
-        profiles: &BTreeMap<String, BTreeMap<String, Vec<(i32, i32)>>>,
-    ) -> Result<ProfilesState, AsusFanError> {
-        let mut serialized_profiles: BTreeMap<String, BTreeMap<String, Vec<(i32, i32)>>> =
-            BTreeMap::new();
+    pub fn save_profiles(&self, profiles: &ProfileCurves) -> Result<ProfilesState, AsusFanError> {
+        let mut serialized_profiles: ProfileCurves = BTreeMap::new();
         let mut expected_channels: Option<Vec<String>> = None;
 
         for name in CUSTOM_PROFILE_NAMES {

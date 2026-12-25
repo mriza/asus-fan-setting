@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::curves::{generate_custom_profiles, pwm_to_pct, validate_curve, CUSTOM_PROFILE_NAMES};
+use crate::curves::{
+    generate_custom_profiles, pwm_to_pct, validate_curve, ProfileCurves, CUSTOM_PROFILE_NAMES,
+};
 use crate::error::AsusFanError;
 use crate::hwmon::{
     discover_hwmon, read_channel_curve, read_enable, read_fan_rpm, read_fan_sensors,
@@ -171,7 +173,7 @@ impl FanController {
         device: &HwmonDevice,
         target_profile: &str,
         factory_curves: &BTreeMap<String, Vec<(i32, i32)>>,
-        profiles_map: Option<&BTreeMap<String, BTreeMap<String, Vec<(i32, i32)>>>>,
+        profiles_map: Option<&ProfileCurves>,
     ) -> Result<(), AsusFanError> {
         let loaded_profiles;
         let (curves, enable_val) = if target_profile == "factory" {

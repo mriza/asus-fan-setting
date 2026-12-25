@@ -8,6 +8,9 @@ use crate::hwmon::POINT_COUNT;
 pub const PROFILE_NAMES: [&str; 4] = ["factory", "quiet", "balanced", "performance"];
 pub const CUSTOM_PROFILE_NAMES: [&str; 3] = ["quiet", "balanced", "performance"];
 
+pub type ChannelCurves = BTreeMap<String, Vec<(i32, i32)>>;
+pub type ProfileCurves = BTreeMap<String, ChannelCurves>;
+
 type PctCurve = [(i32, i32); POINT_COUNT];
 
 const QUIET_PWM1: PctCurve = [
@@ -261,8 +264,8 @@ fn enforce_monotonic(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
 
 /// Generate `quiet`, `balanced`, and `performance` profiles for all detected `pwm<N>` channels.
 pub fn generate_custom_profiles(
-    factory_curves: &BTreeMap<String, Vec<(i32, i32)>>,
-) -> Result<BTreeMap<String, BTreeMap<String, Vec<(i32, i32)>>>, AsusFanError> {
+    factory_curves: &ChannelCurves,
+) -> Result<ProfileCurves, AsusFanError> {
     let mut channels: Vec<(u32, String)> = factory_curves
         .keys()
         .filter_map(|key| parse_pwm_channel_index(key).map(|idx| (idx, key.clone())))
