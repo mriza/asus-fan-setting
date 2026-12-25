@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -24,8 +24,10 @@ use gpui::{
 };
 
 use crate::app::{
-    channel_header, format_command_error, run_privileged_cmd_with_stdin, FanSwitcherApp,
+    channel_header, format_command_error, installed_gui_path, installed_icon_path,
+    run_privileged_cmd_with_stdin, FanSwitcherApp,
 };
+use crate::autostart::{resolve_autostart_path, sync_autostart_file};
 use crate::curve_canvas::{
     compute_plot_rect, data_to_plot, forbidden_floor_polygon, hit_test_point, plot_to_data,
     PlotRect, PLOT_PAD_LEFT, TEMP_MAX, TEMP_MIN,
@@ -34,8 +36,7 @@ use crate::curve_editor::{
     factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
 };
 use crate::settings_store::{
-    load_settings, save_settings, GuiSettings, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
-    POLL_PRESETS,
+    save_settings, GuiSettings, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
 };
 use crate::views::{
     button_primary, button_secondary, CloseWindow, BG_BTN_PRIMARY, BG_CARD, BG_CARD_ALT,
@@ -140,6 +141,169 @@ fn service_state_badge(state: Option<ServiceState>) -> (&'static str, u32, u32, 
         Some(ServiceState::Unknown) => ("Unknown", TEXT_WARN, BG_WARN_BOX, BORDER_WARN),
         None => ("Checking…", TEXT_MUTED, BG_MENU, BORDER_SUBTLE),
     }
+}
+
+fn tray_host_badge(available: bool) -> (&'static str, u32, u32, u32) {
+    if available {
+        ("Connected", TEXT_SUCCESS, BG_MENU, BORDER_SUBTLE)
+    } else {
+        ("Unavailable", TEXT_WARN, BG_WARN_BOX, BORDER_WARN)
+    }
+}
+
+fn build_poll_interval_settings(
+    raw_secs: u64,
+    minimize_to_tray: bool,
+    start_minimized: bool,
+) -> GuiSettings {
+    GuiSettings {
+        version: 1,
+        poll_interval_secs: raw_secs.clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS),
+        minimize_to_tray,
+        start_minimized,
+    }
+}
+
+fn current_gui_settings(app: &FanSwitcherApp) -> GuiSettings {
+    build_poll_interval_settings(
+        app.poll_interval_secs.load(Ordering::Relaxed),
+        app.minimize_to_tray,
+        app.start_minimized,
+    )
+}
+
+fn persist_minimize_to_tray(
+    settings_path: Option<&Path>,
+    settings: &GuiSettings,
+) -> (bool, String) {
+    let Some(path) = settings_path else {
+        return (
+            true,
+            "Updated in memory only (could not resolve settings.json path).".to_string(),
+        );
+    };
+    match save_settings(path, settings) {
+        Ok(()) => {
+            let msg = if settings.minimize_to_tray {
+                "Saved — closing the window minimizes to the system tray."
+            } else {
+                "Saved — closing the window exits the app."
+            };
+            (false, msg.to_string())
+        }
+        Err(err) => (true, format!("Failed to save settings.json: {err}")),
+    }
+}
+
+fn persist_start_minimized(
+    settings_path: Option<&Path>,
+    settings: &GuiSettings,
+    autostart_path: Option<&Path>,
+    exec_path: Option<&Path>,
+    icon_path: Option<&Path>,
+) -> (bool, String) {
+    let mut errors = Vec::new();
+
+    match settings_path {
+        Some(path) => {
+            if let Err(err) = save_settings(path, settings) {
+                errors.push(format!("Failed to save settings.json: {err}"));
+            }
+        }
+        None => errors.push("Could not resolve settings.json path.".to_string()),
+    }
+
+    match autostart_path {
+        Some(auto_path) => {
+            if settings.start_minimized && exec_path.is_none() {
+                errors.push(
+                    "Could not resolve asusfangui executable path for autostart.".to_string(),
+                );
+            } else {
+                let exec = exec_path.unwrap_or_else(|| Path::new("asusfangui"));
+                let icon = icon_path.unwrap_or_else(|| Path::new("asusfangui"));
+                if let Err(err) =
+                    sync_autostart_file(auto_path, settings.start_minimized, exec, icon)
+                {
+                    errors.push(format!("Failed to update autostart entry: {err}"));
+                }
+            }
+        }
+        None => errors.push("Could not resolve autostart directory path.".to_string()),
+    }
+
+    if !errors.is_empty() {
+        return (true, errors.join(" "));
+    }
+
+    let msg = if settings.start_minimized {
+        "Saved — will start minimized in system tray on login."
+    } else {
+        "Saved — login autostart disabled."
+    };
+    (false, msg.to_string())
+}
+
+fn tray_toggle_row(
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    checked: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_2p5()
+        .py_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .bg(rgb(BG_CARD_ALT))
+        .flex()
+        .items_start()
+        .gap_2p5()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .child(
+            div()
+                .mt_0p5()
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_shrink_0()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if checked {
+                    BG_BTN_PRIMARY
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(if checked { BG_BTN_PRIMARY } else { BG_MENU }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT_PRIMARY))
+                .when(checked, |el| el.child("✓")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(description),
+                ),
+        )
 }
 
 fn stepper_button(
@@ -257,6 +421,7 @@ pub struct SettingsView {
     focus_handle: FocusHandle,
     active_tab: SettingsTab,
     poll_save_status: Option<(bool, String)>,
+    tray_save_status: Option<(bool, String)>,
     selected_profile: String,
     selected_channel: String,
     selected_point_idx: usize,
@@ -348,6 +513,7 @@ impl SettingsView {
             focus_handle,
             active_tab: SettingsTab::General,
             poll_save_status: None,
+            tray_save_status: None,
             selected_profile: "factory".to_string(),
             selected_channel,
             selected_point_idx: 0,
@@ -396,10 +562,13 @@ impl SettingsView {
 
     fn apply_poll_interval(&mut self, raw_secs: u64, cx: &mut Context<Self>) {
         let secs = raw_secs.clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS);
-        let settings_path = self.app.update(cx, |app, cx| {
+        let (settings_path, settings) = self.app.update(cx, |app, cx| {
             app.set_poll_interval_secs(secs);
             cx.notify();
-            app.settings_path.clone()
+            (
+                app.settings_path.clone(),
+                build_poll_interval_settings(secs, app.minimize_to_tray, app.start_minimized),
+            )
         });
 
         let Some(path) = settings_path else {
@@ -411,11 +580,6 @@ impl SettingsView {
             return;
         };
 
-        let settings = GuiSettings {
-            version: 1,
-            poll_interval_secs: secs,
-            ..load_settings(&path)
-        };
         match save_settings(&path, &settings) {
             Ok(()) => {
                 self.poll_save_status = Some((false, format!("Saved — polling every {secs}s.")));
@@ -425,6 +589,45 @@ impl SettingsView {
                     Some((true, format!("Failed to save settings.json: {err}")));
             }
         }
+        cx.notify();
+    }
+
+    fn toggle_minimize_to_tray(&mut self, cx: &mut Context<Self>) {
+        let (settings_path, settings) = self.app.update(cx, |app, cx| {
+            let next = !app.minimize_to_tray;
+            app.set_minimize_to_tray(next);
+            cx.notify();
+            (app.settings_path.clone(), current_gui_settings(app))
+        });
+
+        self.tray_save_status = Some(persist_minimize_to_tray(
+            settings_path.as_deref(),
+            &settings,
+        ));
+        cx.notify();
+    }
+
+    fn toggle_start_minimized(&mut self, cx: &mut Context<Self>) {
+        let (settings_path, settings) = self.app.update(cx, |app, cx| {
+            let next = !app.start_minimized;
+            app.set_start_minimized(next);
+            cx.notify();
+            (app.settings_path.clone(), current_gui_settings(app))
+        });
+
+        let autostart_path = resolve_autostart_path();
+        let exec_path = installed_gui_path()
+            .filter(|p| p.is_file())
+            .or_else(|| env::current_exe().ok());
+        let icon_path = installed_icon_path();
+
+        self.tray_save_status = Some(persist_start_minimized(
+            settings_path.as_deref(),
+            &settings,
+            autostart_path.as_deref(),
+            exec_path.as_deref(),
+            icon_path.as_deref(),
+        ));
         cx.notify();
     }
 
@@ -923,8 +1126,12 @@ impl SettingsView {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(unavailable)".to_string());
         let events_log_path_text = app.events_log_path.display().to_string();
+        let tray_available = app.tray_available();
+        let minimize_to_tray = app.minimize_to_tray;
+        let start_minimized = app.start_minimized;
 
         let (svc_label, svc_fg, svc_bg, svc_border) = service_state_badge(self.watch_service_state);
+        let (tray_label, tray_fg, tray_bg, tray_border) = tray_host_badge(tray_available);
         let can_dec = current_secs > MIN_POLL_INTERVAL_SECS;
         let can_inc = current_secs < MAX_POLL_INTERVAL_SECS;
 
@@ -1086,6 +1293,79 @@ impl SettingsView {
                                     .child(svc_label),
                             ),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("System Tray & Startup"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("System tray host"),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(tray_border))
+                                    .bg(rgb(tray_bg))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(tray_fg))
+                                    .child(tray_label),
+                            ),
+                    )
+                    .child(
+                        tray_toggle_row(
+                            "toggle-minimize-to-tray",
+                            "Minimize to system tray when closing",
+                            "Keep running in the tray when the main window closes (if tray host is connected).",
+                            minimize_to_tray,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_minimize_to_tray(cx);
+                        })),
+                    )
+                    .child(
+                        tray_toggle_row(
+                            "toggle-start-minimized",
+                            "Start minimized in system tray on login",
+                            "Create an XDG autostart entry launching asusfangui --minimized.",
+                            start_minimized,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_start_minimized(cx);
+                        })),
+                    )
+                    .when_some(self.tray_save_status.as_ref(), |el, (is_err, msg)| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if *is_err { TEXT_ERROR } else { TEXT_SUCCESS }))
+                                .child(msg.clone()),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -2071,5 +2351,164 @@ impl Render for SettingsView {
                     }),
             )
             .child(self.render_footer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings_store::load_settings;
+    use std::sync::atomic::AtomicU64;
+
+    static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "asusfangui_settings_view_{prefix}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn tray_host_badge_reflects_connection_state() {
+        assert_eq!(
+            tray_host_badge(true),
+            ("Connected", TEXT_SUCCESS, BG_MENU, BORDER_SUBTLE)
+        );
+        assert_eq!(
+            tray_host_badge(false),
+            ("Unavailable", TEXT_WARN, BG_WARN_BOX, BORDER_WARN)
+        );
+    }
+
+    #[test]
+    fn build_poll_interval_settings_preserves_tray_preferences() {
+        let updated = build_poll_interval_settings(100, false, true);
+        assert_eq!(updated.version, 1);
+        assert_eq!(updated.poll_interval_secs, MAX_POLL_INTERVAL_SECS);
+        assert!(!updated.minimize_to_tray);
+        assert!(updated.start_minimized);
+
+        let clamped_low = build_poll_interval_settings(0, true, false);
+        assert_eq!(clamped_low.poll_interval_secs, MIN_POLL_INTERVAL_SECS);
+        assert!(clamped_low.minimize_to_tray);
+        assert!(!clamped_low.start_minimized);
+    }
+
+    #[test]
+    fn persist_minimize_to_tray_preserves_other_settings_and_reports_missing_path() {
+        let tmp = TempDir::new("min_tray");
+        let settings_path = tmp.path.join("settings.json");
+
+        let initial = GuiSettings {
+            version: 1,
+            poll_interval_secs: 5,
+            minimize_to_tray: true,
+            start_minimized: true,
+        };
+        save_settings(&settings_path, &initial).expect("save initial settings");
+
+        let updated = GuiSettings {
+            minimize_to_tray: false,
+            ..initial
+        };
+        let (is_err, msg) = persist_minimize_to_tray(Some(&settings_path), &updated);
+        assert!(!is_err, "unexpected error: {msg}");
+
+        let reloaded = load_settings(&settings_path);
+        assert_eq!(reloaded.poll_interval_secs, 5);
+        assert!(!reloaded.minimize_to_tray);
+        assert!(reloaded.start_minimized);
+
+        let (missing_err, _) = persist_minimize_to_tray(None, &updated);
+        assert!(missing_err);
+    }
+
+    #[test]
+    fn persist_start_minimized_saves_settings_and_syncs_autostart_file() {
+        let tmp = TempDir::new("autostart");
+        let settings_path = tmp.path.join("settings.json");
+        let autostart_path = tmp.path.join("autostart/asusfangui.desktop");
+        let exec_path = tmp.path.join("bin/asusfangui");
+        let icon_path = tmp.path.join("icons/asusfangui.png");
+
+        let enabled_settings = GuiSettings {
+            version: 1,
+            poll_interval_secs: 10,
+            minimize_to_tray: false,
+            start_minimized: true,
+        };
+        let (is_err, msg) = persist_start_minimized(
+            Some(&settings_path),
+            &enabled_settings,
+            Some(&autostart_path),
+            Some(&exec_path),
+            Some(&icon_path),
+        );
+        assert!(!is_err, "unexpected error: {msg}");
+        assert!(autostart_path.is_file());
+        let desktop = fs::read_to_string(&autostart_path).expect("read desktop file");
+        assert!(desktop.contains("--minimized"));
+        assert!(desktop.contains(&exec_path.display().to_string()));
+        assert!(desktop.contains(&icon_path.display().to_string()));
+
+        let reloaded = load_settings(&settings_path);
+        assert_eq!(reloaded.poll_interval_secs, 10);
+        assert!(!reloaded.minimize_to_tray);
+        assert!(reloaded.start_minimized);
+
+        let disabled_settings = GuiSettings {
+            start_minimized: false,
+            ..enabled_settings
+        };
+        let (is_err_off, msg_off) = persist_start_minimized(
+            Some(&settings_path),
+            &disabled_settings,
+            Some(&autostart_path),
+            Some(&exec_path),
+            Some(&icon_path),
+        );
+        assert!(!is_err_off, "unexpected error: {msg_off}");
+        assert!(!autostart_path.exists());
+
+        let reloaded_off = load_settings(&settings_path);
+        assert_eq!(reloaded_off.poll_interval_secs, 10);
+        assert!(!reloaded_off.minimize_to_tray);
+        assert!(!reloaded_off.start_minimized);
+
+        let (no_auto_err, _) = persist_start_minimized(
+            Some(&settings_path),
+            &enabled_settings,
+            None,
+            Some(&exec_path),
+            Some(&icon_path),
+        );
+        assert!(no_auto_err);
+
+        let (no_exec_err, _) = persist_start_minimized(
+            Some(&settings_path),
+            &enabled_settings,
+            Some(&autostart_path),
+            None,
+            Some(&icon_path),
+        );
+        assert!(no_exec_err);
     }
 }
