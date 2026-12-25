@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Build, Test, Properties & Mutation (ubuntu-22.04)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            clang \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace
+
+      - name: Run 100x exhaustive property checker
+        run: cargo run --quiet -p asus-fan-core --example check_properties
+
+      - name: Run 100x mutation verification
+        run: python3 verify/mutate.py
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Verify asusfanctl has no GUI, graphics, or OpenSSL linkage
+        run: |
+          ldd target/release/asusfanctl
+          if ldd target/release/asusfanctl | grep -Eiq 'vulkan|wayland|xcb|x11|xkbcommon|fontconfig|freetype|libssl'; then
+            echo "ERROR: asusfanctl must not link GUI, graphics, or OpenSSL libraries." >&2
+            exit 1
+          fi
+
+      - name: Check installer and uninstaller shell syntax
+        run: bash -n install.sh uninstall.sh

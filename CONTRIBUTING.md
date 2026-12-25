@@ -6,54 +6,92 @@ Contributions, bug reports, and pull requests are welcome!
 
 When reporting hardware detection or fan curve issues, please include:
 1. Laptop model (`cat /sys/class/dmi/id/product_name`) and Linux kernel version (`uname -r`).
-2. Output of `asus-fan-ctl status` (feel free to redact any sensitive details if present).
+2. Output of `asusfanctl status` (feel free to redact any sensitive details if present).
 3. Steps to reproduce the issue and expected vs. actual behavior.
 
 ## Development Setup
 
-The project uses only Python 3 standard library modules plus PySide6 (no extra test runners or external packages required):
+`asus-fan-setting` is a 3-crate Rust workspace (edition 2021) using GPUI `0.3` for the desktop UI.
 
 ```bash
 git clone git@github.com:mriza/asus-fan-setting.git
 cd asus-fan-setting
 ```
 
-Repository layout:
-- `asus_fan/` — core modules (`hwmon.py`, `curves.py`, `power_mode.py`, `state.py`, `controller.py`, `watcher.py`, `sensors.py`, `cli.py`, `gui.py`)
-- `bin/` — executable entry points (`asus-fan-ctl`, `asus-fan-switcher`)
-- `systemd/` — `boot`, `wake`, and `watch` unit files
-- `tests/` — `unittest` suite (including headless GUI tests)
-- `verify/` — `100x` exhaustive BFS property checker (`check_properties.py`), mutation runner (`mutate.py`), authentic failure traces (`red/`), and `ledger.tsv`
+### Linux System Build Dependencies (GPUI)
+
+- **Ubuntu 22.04+ / Debian:**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+    build-essential pkg-config clang \
+    libfontconfig1-dev libfreetype6-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev \
+    libwayland-dev libx11-xcb-dev libxcb1-dev \
+    libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+    libvulkan1 mesa-vulkan-drivers
+  ```
+- **Fedora:**
+  ```bash
+  sudo dnf install -y \
+    gcc pkgconf-pkg-config \
+    fontconfig-devel freetype-devel \
+    libxkbcommon-devel libxkbcommon-x11-devel \
+    wayland-devel libxcb-devel \
+    vulkan-loader mesa-vulkan-drivers
+  ```
+
+### Repository Layout
+
+- `crates/asus-fan-core/` — shared domain logic (`hwmon.rs`, `curves.rs`, `power_mode.rs`, `state.rs`, `controller.rs`, `watcher.rs`, `sensors.rs`, `updater.rs`, `error.rs`) plus `examples/check_properties.rs`
+- `crates/asusfanctl/` — headless CLI and systemd daemon binary (`/opt/asus-fan-ctl/bin/asusfanctl`, zero graphics/GUI/OpenSSL linkage)
+- `crates/asusfangui/` — user-space GPUI `0.3` desktop GUI (`~/.local/bin/asusfangui`), including the `update_modal.rs` state machine
+- `systemd/` — `asus-fan-boot.service`, `asus-fan-wake.service`, and `asus-fan-watch.service` unit files
+- `desktop/` — `asusfangui.desktop.in` template rendered into `~/.local/share/applications/asusfangui.desktop`
+- `install.sh` / `uninstall.sh` — distro-independent state-aware installer and uninstaller
+- `verify/` — `100x` mutation runner (`mutate.py`), authentic failure traces (`red/`), and `ledger.tsv`
 
 ## Non-Negotiable Design Invariants
 
 Every change must preserve these core constraints:
-1. **Strictly read-only toward system Power Mode:** Never write to `platform_profile`, `throttle_thermal_policy`, or invoke `tuned-adm profile` / `powerprofilesctl set`.
-2. **Dynamic `hwmon` detection:** Never persist `/sys/class/hwmon/hwmonN` paths statically across runs. Always match `name == "asus_custom_fan_curve"` and handle both `1` (°C) and `1000` (m°C) temperature scales.
-3. **Validated atomic JSON state:** Never source state files from shell scripts; write JSON atomically (`mkstemp` → `fsync` → `os.replace`) under `fcntl.flock`.
-4. **Immutable `factory_default.json`:** Normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`) must never delete or corrupt the captured factory curve backup.
-5. **Battery-safe GPU polling:** Always check PCI `runtime_status` before calling `nvidia-smi` so a runtime-suspended discrete GPU is never woken up.
-6. **English-only codebase and docs:** Keep all code, comments, UI text, tests, and documentation in English.
+1. **Headless `asusfanctl` linkage:** `asusfanctl` must never link `vulkan`, `wayland`, `xcb`, `x11`, `xkbcommon`, `fontconfig`, `freetype`, or `libssl` (TLS uses `ureq` with `rustls`).
+2. **Strictly read-only toward system Power Mode:** Never write to `platform_profile`, `throttle_thermal_policy`, or invoke `tuned-adm` / `powerprofilesctl` to mutate power profiles.
+3. **Dynamic `hwmon` detection:** Never persist `/sys/class/hwmon/hwmonN` paths statically across runs. Always match `name == "asus_custom_fan_curve"` and handle both `1` (°C) and `1000` (m°C) temperature scales.
+4. **Validated atomic JSON state:** Write JSON atomically (temp file + `fsync` + `rename`) under `flock`; never source state from shell scripts.
+5. **Immutable `factory_default.json`:** Normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`, `self-update`, upgrades) must never delete or overwrite the captured factory curve backup.
+6. **Battery-safe GPU polling:** Always check PCI `runtime_status` before calling `nvidia-smi` so a runtime-suspended discrete GPU is never woken up.
+7. **Sudoers & updater security boundaries:** Reject `--state-dir` and strip `ASUS_FAN_*` override env vars when running via `sudo` (`euid == 0` with non-root `SUDO_USER`); enforce HTTPS-only GitHub endpoints (`github.com` / `*.githubusercontent.com`) and SHA-256 verification before running `install.sh --from-updater`.
+8. **English-only codebase and docs:** Keep all code, comments, UI text, tests, and documentation in English.
 
 ## Required Verification Before Opening a Pull Request
 
-All checks below must pass cleanly (never run tests or `install.sh` against live `/sys/class/hwmon` during automated testing; use env overrides and `--dry-run`):
+All checks below must pass cleanly (never run tests or `install.sh` against live `/sys/class/hwmon` during automated testing; use `--dry-run` with `--state-dir` or `ASUS_FAN_TEST_ROOT`):
 
 ```bash
-# 1. Run full unit, integration, watcher, packaging, and offscreen GUI test suite
-QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
+# 1. Check formatting and lints (when rustfmt/clippy are installed)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 
-# 2. Run 100x explicit-state exhaustive property checker
-python3 verify/check_properties.py
+# 2. Run full workspace unit and integration test suite
+cargo test --workspace
 
-# 3. Run mutation testing (must report 0 survivors and keep verify/ledger.tsv hashes synced)
+# 3. Run 100x explicit-state exhaustive BFS property checker
+cargo run --quiet -p asus-fan-core --example check_properties
+
+# 4. Run 100x mutation testing (must report survived=0 and keep verify/ledger.tsv hashes synced)
 python3 verify/mutate.py
+
+# 5. Verify release build linkage and shell syntax
+cargo build --release --workspace
+ldd target/release/asusfanctl
+bash -n install.sh uninstall.sh
 ```
 
 ## Pull Request Checklist
 
 - [ ] Followed TDD for new logic or bug fixes.
-- [ ] All `unittest` suites pass under `QT_QPA_PLATFORM=offscreen`.
-- [ ] `python3 verify/check_properties.py` passes all 6 exhaustive properties.
+- [ ] `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- [ ] `cargo test --workspace` passes.
+- [ ] `cargo run --quiet -p asus-fan-core --example check_properties` passes all 6 exhaustive properties.
 - [ ] `python3 verify/mutate.py` kills all planted defects (`survived=0`) and updates `verify/ledger.tsv`.
-- [ ] Commit messages are concise and descriptive (e.g., `feat(curves): ...`, `fix(watcher): ...`, `docs: ...`).
+- [ ] `ldd target/release/asusfanctl` shows no GUI, graphics, or OpenSSL libraries.
+- [ ] Commit messages are concise and descriptive (e.g., `feat(curves): ...`, `fix(watcher): ...`, `ci,docs: ...`).

@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build & Publish Release (ubuntu-22.04 / glibc 2.35)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches workspace version in Cargo.toml
+        run: |
+          python3 - <<'EOF'
+          import os
+          import re
+          import sys
+
+          with open("Cargo.toml", encoding="utf-8") as fh:
+              cargo_toml = fh.read()
+
+          match = re.search(
+              r'(?ms)^\[workspace\.package\]\s.*?^version\s*=\s*"([^"]+)"',
+              cargo_toml,
+          )
+          if not match:
+              sys.exit("ERROR: Could not find [workspace.package] version in Cargo.toml")
+
+          expected_tag = f"v{match.group(1)}"
+          actual_tag = os.environ["GITHUB_REF_NAME"]
+          if actual_tag != expected_tag:
+              sys.exit(
+                  f"ERROR: Tag mismatch: GITHUB_REF_NAME={actual_tag!r} != {expected_tag!r}"
+              )
+          print(f"Verified tag {actual_tag} matches Cargo.toml workspace version.")
+          EOF
+
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            clang \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace
+
+      - name: Run 100x exhaustive property checker
+        run: cargo run --quiet -p asus-fan-core --example check_properties
+
+      - name: Run 100x mutation verification
+        run: python3 verify/mutate.py
+
+      - name: Check installer and uninstaller shell syntax
+        run: bash -n install.sh uninstall.sh
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Verify asusfanctl has no GUI, graphics, or OpenSSL linkage
+        run: |
+          ldd target/release/asusfanctl
+          if ldd target/release/asusfanctl | grep -Eiq 'vulkan|wayland|xcb|x11|xkbcommon|fontconfig|freetype|libssl'; then
+            echo "ERROR: asusfanctl must not link GUI, graphics, or OpenSSL libraries." >&2
+            exit 1
+          fi
+
+      - name: Stage 3 release assets and SHA256SUMS.txt
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          STAGE_NAME="asus-fan-setting-${TAG}-linux-x86_64"
+          STAGE_DIR="dist/${STAGE_NAME}"
+          TARBALL="${STAGE_NAME}.tar.gz"
+
+          rm -rf dist
+          mkdir -p "${STAGE_DIR}/systemd" "${STAGE_DIR}/desktop" "${STAGE_DIR}/assets"
+
+          cp target/release/asusfanctl "${STAGE_DIR}/asusfanctl"
+          cp target/release/asusfangui "${STAGE_DIR}/asusfangui"
+          cp systemd/asus-fan-boot.service "${STAGE_DIR}/systemd/"
+          cp systemd/asus-fan-wake.service "${STAGE_DIR}/systemd/"
+          cp systemd/asus-fan-watch.service "${STAGE_DIR}/systemd/"
+          cp desktop/asusfangui.desktop.in "${STAGE_DIR}/desktop/asusfangui.desktop.in"
+          cp assets/asus-rog.png "${STAGE_DIR}/assets/asus-rog.png"
+          cp uninstall.sh "${STAGE_DIR}/uninstall.sh"
+          cp LICENSE "${STAGE_DIR}/LICENSE"
+          cp README.md "${STAGE_DIR}/README.md"
+
+          chmod 0755 "${STAGE_DIR}/asusfanctl" "${STAGE_DIR}/asusfangui" "${STAGE_DIR}/uninstall.sh"
+
+          tar -C dist -czf "dist/${TARBALL}" "${STAGE_NAME}"
+          if tar -tzf "dist/${TARBALL}" | grep -q 'install\.sh'; then
+            echo "ERROR: install.sh must not be packaged inside ${TARBALL}" >&2
+            exit 1
+          fi
+
+          cp install.sh dist/install.sh
+          chmod 0755 dist/install.sh
+
+          (cd dist && sha256sum "${TARBALL}" install.sh > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
+          files: |
+            dist/asus-fan-setting-${{ github.ref_name }}-linux-x86_64.tar.gz
+            dist/install.sh
+            dist/SHA256SUMS.txt

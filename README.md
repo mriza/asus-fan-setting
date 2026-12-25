@@ -1,30 +1,33 @@
 # asus-fan-setting
 
-Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utility for **ASUS laptops on Linux** (`asus-nb-wmi` / `asus_custom_fan_curve` — ZenBook, VivoBook, TUF, ProArt, and ROG), built with a PySide6 desktop GUI, systemd persistence, and `100x` formal property verification.
+Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utility for **ASUS laptops on Linux** (`asus-nb-wmi` / `asus_custom_fan_curve` — ZenBook, VivoBook, TUF, ProArt, and ROG), built in **Rust** as a dual-binary workspace (`asusfanctl` headless CLI/daemon + `asusfangui` native **GPUI** desktop app) with systemd persistence, verified self-updates, and `100x` formal property verification.
 
 ![ASUS Fan Curve Switcher GUI](assets/screenshot.png)
 
 ## Key Features
 
-1. **Universal dynamic `hwmon` & multi-fan detection** — automatically locates `/sys/class/hwmon/hwmon*` with `name=asus_custom_fan_curve` on every run, supports **1-, 2-, and 3-fan laptops** (`pwm1`, `pwm2`, `pwm3`, ...), discovers companion `name=asus` RPM sensors dynamically, and detects temperature scale (`°C` vs `m°C`).
+1. **Universal dynamic `hwmon` & multi-fan detection** — locates `/sys/class/hwmon/hwmon*` with `name=asus_custom_fan_curve` on every run (never persisted statically), supports **1-, 2-, and 3-fan laptops** (`pwm1`, `pwm2`, `pwm3`, ...), discovers companion `name=asus` RPM sensors dynamically, and detects temperature scale (`°C` vs `m°C`).
 2. **4 Fan Curve Profiles (per detected channel):**
-   - **Factory Default** — captured verbatim from `hwmon` during initial Setup (`factory_default.json`, preserved across `reset`).
+   - **Factory Default** — captured verbatim from `hwmon` during initial Setup (`factory_default.json`, preserved across `reset` and upgrades).
    - **Quiet** — low-noise profile for light tasks and battery use (`30°C→0%` up to `92°C→90%`).
    - **Balanced** — progressive cool curve tuned to avoid noisy CPU boost spikes (`30°C→20%` up to `85°C→100%`).
    - **Performance** — early, aggressive cooling for sustained heavy workloads (`30°C→30%` up to `82°C→100%`).
    - `Balanced` and `Performance` automatically lift any point where the laptop's captured factory curve is higher (*auto-lift safety floor*).
-3. **5 User Modes (`asus-fan-ctl` & `asus-fan-switcher`):**
+3. **5 User Modes (`asusfanctl` & `asusfangui`):**
    - `factory` — restores the factory curves (`pwm*_enable = 2`).
    - `auto` — follows the system Power Mode (*strictly read-only*): KDE **Power Save** (`power-saver`/`quiet`) → `quiet`, `balanced` → `balanced`, `performance` → `performance`.
    - `quiet`, `balanced`, `performance` — locks the fan curve manually without changing or forcing the system Power Mode.
-4. **Live CPU & GPU Telemetry (`asus-fan-ctl status` & GUI):**
+4. **Live CPU & GPU Telemetry (`asusfanctl status` & `asusfangui`):**
    - Reads CPU temperature (`k10temp`/`coretemp`/`acpitz`), iGPU temperature (`amdgpu`/`i915`/`xe`), and all detected fan RPM sensors directly from sysfs.
-   - Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when suspended on battery so it never wakes the discrete GPU.
-   - The `asus-fan-switcher` window auto-refreshes live temperatures and fan speeds every **2 seconds** while open and adapts its curve table columns dynamically to 1, 2, or 3 fans.
-5. **Full Persistence:**
-   - `asus-fan-boot.service` (reapplies on boot/reboot)
+   - Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when `suspended` on battery so it never wakes the discrete GPU.
+   - The `asusfangui` window refreshes live temperatures and fan speeds every **2 seconds** while open and adapts its curve table columns dynamically to 1, 2, or 3 fans.
+5. **Full Persistence & Hardened Headless Privilege Separation:**
+   - `asus-fan-boot.service` (reapplies on boot/reboot via `/usr/local/bin/asusfanctl sync`)
    - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate)
-   - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & per-channel `pwm*_enable` drift with a `0.5s` debounce)
+   - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & per-channel `pwm*_enable` drift with a `500 ms` debounce)
+   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces an explicit `/etc/sudoers.d/asusfanctl` subcommand allowlist (no `--state-dir` allowed under `sudo`).
+6. **In-App Check for Updates (`Tools → Check for Updates…`):**
+   - Checks GitHub Releases via HTTPS (`rustls`) with strict host/redirect validation (`github.com` / `*.githubusercontent.com`), verifies the release's standalone `install.sh` against `SHA256SUMS.txt`, prompts for restart confirmation, and runs `sudo -n /usr/local/bin/asusfanctl self-update` (`install.sh --from-updater`).
 
 ## Baseline Fan Curves (Reference Hardware: Zephyrus G14 `GA401IV`)
 
@@ -41,63 +44,100 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
 
 *Note: On any ASUS model whose factory curve exceeds a baseline point, `setup` automatically lifts the custom curve upward to guarantee equal or cooler operation.*
 
-## Installation, Updates, Menu Shortcut, & Uninstall
+## Installation, Updates, Layout & Uninstall
 
-### Fresh Install or Update (`./install.sh`)
+Release binaries are built on `ubuntu-22.04` (`glibc 2.35+`) for `x86_64` Linux and distributed as 3 GitHub Release assets:
+- `asus-fan-setting-<tag>-linux-x86_64.tar.gz` — prebuilt binaries (`asusfanctl`, `asusfangui`), systemd units, desktop template, icon, and `uninstall.sh`
+- `install.sh` — standalone state-aware installer/updater
+- `SHA256SUMS.txt` — SHA-256 digests covering both the release tarball and `install.sh`
 
-`./install.sh` is **state-aware** (automatically detects whether the app is being installed fresh or updated):
+Run the installer as your **regular desktop user** (never with `su -`); `install.sh` downloads and SHA-256-verifies the tarball first and prompts for `sudo` only for root-owned system steps.
+
+### Install Methods (Side-by-Side)
+
+| Option A: Manual Download & Inspect | Option B: One-Line Installer |
+|---|---|
+| Download [`install.sh`](https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh), inspect it, then run `./install.sh` | Stream and execute the latest release installer directly via `curl ... \| bash` |
+| Best when reviewing scripts before execution | Fastest single-command setup; still SHA-256-verifies the tarball before `sudo` |
 
 ```bash
-./install.sh
+# Option A: Manual download & inspect
+curl -fsSLO https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh
+less install.sh && chmod +x install.sh && ./install.sh
+
+# Option B: One-line install
+curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash
 ```
 
-- **Fresh Install:** installs the package to `/opt/asus-fan-ctl/`, creates CLI/GUI symlinks in `/usr/local/bin/` (`asus-fan-ctl`, `asus-fan-switcher`), configures `sudoers` (`/etc/sudoers.d/asus-fan-ctl`), installs the **systemwide application menu shortcut** as a symlink at `/usr/share/applications/asus-fan-switcher.desktop`, and enables `asus-fan-boot`, `asus-fan-wake`, and `asus-fan-watch`.
-- **Updating an existing v2 install:** temporarily stops `asus-fan-watch.service`, replaces program files under `/opt/asus-fan-ctl/`, removes any old `rog-fan-switcher` binary/desktop symlinks seamlessly, **preserves existing v2 state** under `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json` — no re-setup required!), and restarts the systemd services automatically.
-- **Upgrading from legacy v1:** cleans up obsolete v1 files/units, archives old `.env` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/`, and prompts you to run **Setup** once (`asus-fan-switcher` or `sudo asus-fan-ctl setup`).
+To install a specific version tag, set `ASUS_FAN_VERSION=v0.3.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
 
-### Systemwide Application Menu Shortcut & Icon
+### Installed File Layout (Root vs. User-Space)
 
-After running `./install.sh`, the **ASUS Fan Curve Switcher** shortcut is installed systemwide at `/usr/share/applications/asus-fan-switcher.desktop` using the bundled 128×128 PNG icon (`assets/asus-rog.png`) installed at `/opt/asus-fan-ctl/assets/asus-rog.png` for both the desktop menu and GUI window. It appears immediately in Application Launcher / KRunner (keywords: `asus`, `fan`, `cooling`, `zenbook`, `vivobook`, `tuf`, `rog`, `zephyrus`).
+- **Root CLI, Daemon & State:**
+  - `/opt/asus-fan-ctl/bin/asusfanctl` (symlinked at `/usr/local/bin/asusfanctl`)
+  - `/opt/asus-fan-ctl/systemd/asus-fan-{boot,wake,watch}.service` (symlinked in `/etc/systemd/system/`)
+  - `/etc/sudoers.d/asusfanctl` (explicit subcommand allowlist, validated via `visudo`; `--state-dir` is forbidden under `sudo`)
+  - `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json`)
+- **User-Space Desktop GUI (`~/.local/`):**
+  - `~/.local/bin/asusfangui`
+  - `~/.local/share/icons/hicolor/128x128/apps/asusfangui.png`
+  - `~/.local/share/applications/asusfangui.desktop` (with resolved absolute `Exec=` and `Icon=` paths)
 
-### Uninstall (`./uninstall.sh`)
+### Updating & Migrating from Python v1/v2
+
+- **In-app updates (`v0.3.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and a restart warning; confirming runs `sudo -n /usr/local/bin/asusfanctl self-update`, which verifies `install.sh` against `SHA256SUMS.txt` and executes `install.sh --from-updater` before automatically restarting `asusfangui`. If an update fails mid-replace, `install.sh` attempts to restart `asus-fan-watch.service` so fan drift protection stays active.
+- **Upgrading from Python v2 (`asus-fan-ctl` / `asus-fan-switcher`):** `install.sh` stops `asus-fan-watch.service`, removes old Python modules, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, and **preserves your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json` — no re-setup required!).
+- **Upgrading from legacy v1:** `install.sh` disables legacy units, archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/`, and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
+
+### Uninstall (`uninstall.sh`)
+
+If you kept the release tarball or repository checkout, run:
 
 ```bash
 ./uninstall.sh
 ```
 
-Restores **Factory Default** fan curves, disables and removes all systemd units (new and legacy), removes `/usr/local/bin/` symlinks (including legacy `rog-fan-switcher`), `sudoers` rule, desktop shortcuts in `/usr/share/applications/` and `/usr/local/share/applications/`, `/opt/asus-fan-ctl/`, and `/var/lib/asus-fan-ctl/`.
+`uninstall.sh` restores **Factory Default** fan curves (`asusfanctl reset`), disables and removes all systemd units (current and legacy), removes `/usr/local/bin/asusfanctl`, `/etc/sudoers.d/asusfanctl`, `/opt/asus-fan-ctl/`, `/var/lib/asus-fan-ctl/`, and `~/.local/` GUI files (`asusfangui`, icon, and desktop shortcut).
 
 ## CLI & GUI Usage
 
 ```bash
-# Launch the desktop GUI (or open from the application menu / KRunner)
-asus-fan-switcher
+# Launch the native GPUI desktop window (or open from your application launcher)
+~/.local/bin/asusfangui
 
-# Or control via CLI:
-asus-fan-ctl status --with-curves
-sudo asus-fan-ctl setup
-sudo asus-fan-ctl set-mode auto          # Follow Power Mode (KDE Power Save -> Quiet)
-sudo asus-fan-ctl set-mode balanced      # Lock Balanced curve
-sudo asus-fan-ctl set-mode performance   # Lock Performance curve (system Power Mode stays untouched)
-sudo asus-fan-ctl reset                  # Restore Factory Default & remove active config
+# Or control via headless CLI:
+asusfanctl status --with-curves
+sudo asusfanctl setup
+sudo asusfanctl set-mode auto          # Follow Power Mode (KDE Power Save -> Quiet)
+sudo asusfanctl set-mode balanced      # Lock Balanced curve
+sudo asusfanctl set-mode performance   # Lock Performance curve (system Power Mode stays untouched)
+sudo asusfanctl check-update           # Query GitHub Releases for a newer version
+sudo asusfanctl self-update            # Download, SHA-256 verify, and install the latest release
+sudo asusfanctl reset                  # Restore Factory Default & remove active custom config
 ```
 
-## Testing & Verification (`superpowers` + `100x`)
+## Building & Verification from Source
 
 ```bash
-# Unit, integration, watcher, packaging, and headless GUI tests
-QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
+# Build release binaries
+cargo build --release --workspace
 
-# Explicit-state property verification (exhaustive BFS over real asus_fan code)
-python3 verify/check_properties.py
+# Run unit & integration tests
+cargo test --workspace
 
-# Mutation testing (injects single defects into isolated copies & updates verify/ledger.tsv)
+# Run 100x explicit-state exhaustive BFS property checker (6 properties)
+cargo run --quiet -p asus-fan-core --example check_properties
+
+# Run 100x mutation verification (must report survived=0 and update verify/ledger.tsv)
 python3 verify/mutate.py
+
+# Verify headless CLI linkage (must report no GPU/GUI/OpenSSL libs)
+ldd target/release/asusfanctl
 ```
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture invariants, verification requirements, and pull request guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace layout, Fedora/Ubuntu GPUI build dependencies, design invariants, and pull request verification rules.
 
 ## License
 
