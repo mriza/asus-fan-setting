@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""100x mutation verification runner: plants defects in isolated copies, proves 0 survivors,
-writes verify/red/<id>.txt, and generates verify/ledger.tsv."""
+"""100x mutation verification runner for Rust `asus-fan-core`: plants single-defect
+mutations in isolated workspace copies, proves 0 survivors, writes `verify/red/<id>.txt`,
+and regenerates `verify/ledger.tsv`."""
 
 from __future__ import annotations
 
@@ -17,6 +18,16 @@ ROOT = Path(__file__).resolve().parent.parent
 RED_DIR = ROOT / "verify" / "red"
 LEDGER_PATH = ROOT / "verify" / "ledger.tsv"
 
+TEMP_WORKSPACE_CARGO_TOML = """[workspace]
+resolver = "2"
+members = ["crates/asus-fan-core"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+"""
+
 
 @dataclass(frozen=True)
 class MutationSpec:
@@ -32,65 +43,134 @@ MUTATIONS: tuple[MutationSpec, ...] = (
     MutationSpec(
         defect_id="factory-writes-enable-3",
         property_id="state-domains",
-        rel_file="asus_fan/controller.py",
-        target="            enable_val = 2",
-        replacement="            enable_val = 3",
+        rel_file="crates/asus-fan-core/src/controller.rs",
+        target="            (factory_curves, 2)",
+        replacement="            (factory_curves, 3)",
         save_red=True,
     ),
     MutationSpec(
         defect_id="drop-auto-user-mode",
         property_id="transition-coverage",
-        rel_file="asus_fan/power_mode.py",
-        target='USER_MODES: tuple[str, ...] = ("factory", "auto", "quiet", "balanced", "performance")',
-        replacement='USER_MODES: tuple[str, ...] = ("factory", "quiet", "balanced", "performance")',
+        rel_file="crates/asus-fan-core/src/power_mode.rs",
+        target='pub const USER_MODES: [&str; 5] = ["factory", "auto", "quiet", "balanced", "performance"];',
+        replacement='pub const USER_MODES: [&str; 5] = ["factory", "quiet", "quiet", "balanced", "performance"];',
         save_red=True,
     ),
     MutationSpec(
         defect_id="setup-silent-noop-when-initialized",
         property_id="strict-preconditions",
-        rel_file="asus_fan/controller.py",
-        target='                raise AlreadyInitializedError(\n                    "Fan profiles are already initialized. Run \'reset\' first to set up again."\n                )',
-        replacement='                return {"ok": True, "action": "setup", "mode": "factory"}',
+        rel_file="crates/asus-fan-core/src/controller.rs",
+        target="""        if self.state_store.is_initialized() {
+            return Err(AsusFanError::AlreadyInitialized(
+                "Fan profiles are already initialized. Run 'reset' first to set up again."
+                    .to_string(),
+            ));
+        }""",
+        replacement="""        if self.state_store.is_initialized() {
+            return Ok(ActionPayload {
+                ok: true,
+                action: "setup".to_string(),
+                status: None,
+                mode: Some("factory".to_string()),
+                system_power_mode: None,
+                effective_profile: Some("factory".to_string()),
+                hwmon_path: None,
+                dry_run: self.dry_run,
+            });
+        }""",
         save_red=True,
     ),
     MutationSpec(
         defect_id="set-mode-forgets-save-config",
         property_id="pinned-postconditions",
-        rel_file="asus_fan/controller.py",
-        target="            if not self.dry_run:\n                self.state_store.save_config(mode)",
-        replacement="            if False:\n                self.state_store.save_config(mode)",
+        rel_file="crates/asus-fan-core/src/controller.rs",
+        target="""        if !self.dry_run {
+            self.state_store.save_config(mode)?;
+        }""",
+        replacement="""        if false {
+            self.state_store.save_config(mode)?;
+        }""",
         save_red=True,
     ),
     MutationSpec(
         defect_id="kde-power-saver-mapped-to-balanced",
         property_id="core-invariants",
-        rel_file="asus_fan/power_mode.py",
-        target='    for token in _QUIET_TOKENS:\n        if token in cleaned:\n            return "quiet"',
-        replacement='    for token in _QUIET_TOKENS:\n        if token in cleaned:\n            return "balanced"',
+        rel_file="crates/asus-fan-core/src/power_mode.rs",
+        target="""    if QUIET_TOKENS.iter().any(|tok| cleaned.contains(tok)) {
+        return "quiet";
+    }""",
+        replacement="""    if QUIET_TOKENS.iter().any(|tok| cleaned.contains(tok)) {
+        return "balanced";
+    }""",
         save_red=True,
     ),
     MutationSpec(
         defect_id="curves-skip-auto-lift-floor",
         property_id="core-invariants",
-        rel_file="asus_fan/curves.py",
-        target="                    max(\n                        pct_to_pwm(pct),\n                        interpolate_pwm(validated_factory[ch], t),\n                    ),",
-        replacement="                    pct_to_pwm(pct),",
+        rel_file="crates/asus-fan-core/src/curves.rs",
+        target="""            let lifted = pct_to_pwm(pct)?
+                .max(interpolate_pwm(factory_curve, t)?)
+                .min(255);""",
+        replacement="""            let lifted = pct_to_pwm(pct)?.min(255);""",
         save_red=False,
     ),
     MutationSpec(
         defect_id="reset-deletes-factory-backup",
         property_id="core-invariants",
-        rel_file="asus_fan/state.py",
-        target="        for target in (self.config_file, self.profiles_file):",
-        replacement="        for target in (self.config_file, self.profiles_file, self.factory_file):",
+        rel_file="crates/asus-fan-core/src/state.rs",
+        target="        for target in [self.config_file(), self.profiles_file()] {",
+        replacement="        for target in [self.config_file(), self.profiles_file(), self.factory_file()] {",
+        save_red=False,
+    ),
+    MutationSpec(
+        defect_id="updater-allow-non-https-url",
+        property_id="core-invariants",
+        rel_file="crates/asus-fan-core/src/updater.rs",
+        target="""    let rest = url.strip_prefix("https://").ok_or_else(|| {
+        AsusFanError::UpdateFailed(format!("Refusing non-HTTPS URL: {url}"))
+    })?;""",
+        replacement="""    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| AsusFanError::UpdateFailed(format!("Refusing non-HTTPS URL: {url}")))?;""",
+        save_red=False,
+    ),
+    MutationSpec(
+        defect_id="updater-allow-untrusted-redirect-host",
+        property_id="core-invariants",
+        rel_file="crates/asus-fan-core/src/updater.rs",
+        target='    if host == "github.com" || host.ends_with(".githubusercontent.com") {',
+        replacement='    if host == "github.com" || host.ends_with(".githubusercontent.com") || host == "evil.example" {',
+        save_red=False,
+    ),
+    MutationSpec(
+        defect_id="updater-bypass-sha256-gate",
+        property_id="core-invariants",
+        rel_file="crates/asus-fan-core/src/updater.rs",
+        target="    if actual_hex != expected_lower {",
+        replacement="    if false && actual_hex != expected_lower {",
         save_red=False,
     ),
     MutationSpec(
         defect_id="sync-skips-when-initialized",
         property_id="system-liveness",
-        rel_file="asus_fan/controller.py",
-        target='            device = self.hwmon_discoverer()\n            cfg = self.state_store.load_config()',
-        replacement='            return {"ok": True, "action": "sync", "status": "skipped_bug"}\n            device = self.hwmon_discoverer()\n            cfg = self.state_store.load_config()',
+        rel_file="crates/asus-fan-core/src/controller.rs",
+        target="""        let device = (self.hwmon_discoverer)()?;
+        let cfg = self.state_store.load_config()?;""",
+        replacement="""        if true {
+            return Ok(ActionPayload {
+                ok: true,
+                action: "sync".to_string(),
+                status: Some("skipped_bug".to_string()),
+                mode: None,
+                system_power_mode: None,
+                effective_profile: None,
+                hwmon_path: None,
+                dry_run: self.dry_run,
+            });
+        }
+        let device = (self.hwmon_discoverer)()?;
+        let cfg = self.state_store.load_config()?;""",
         save_red=True,
     ),
 )
@@ -100,44 +180,83 @@ LEDGER_ROWS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
         "state-domains",
         "state",
         "exhaustive",
-        ("asus_fan/controller.py", "asus_fan/state.py", "asus_fan/hwmon.py"),
+        (
+            "crates/asus-fan-core/src/controller.rs",
+            "crates/asus-fan-core/src/hwmon.rs",
+            "crates/asus-fan-core/src/state.rs",
+        ),
         "All reachable states stay within valid mode, factory_exists, and hwmon_enable (1 or 2) domains",
     ),
     (
         "transition-coverage",
         "transitions",
         "exhaustive",
-        ("asus_fan/controller.py", "asus_fan/power_mode.py"),
+        (
+            "crates/asus-fan-core/src/controller.rs",
+            "crates/asus-fan-core/src/power_mode.rs",
+        ),
         "All 5 user modes, invalid inputs, setup, sync, reset, and 3 system power mode switches are exercised",
     ),
     (
         "strict-preconditions",
         "preconditions",
         "exhaustive",
-        ("asus_fan/controller.py", "asus_fan/curves.py", "asus_fan/power_mode.py"),
-        "Out-of-state setup/set-mode/reset and out-of-range inputs raise domain errors without mutating state",
+        (
+            "crates/asus-fan-core/src/controller.rs",
+            "crates/asus-fan-core/src/curves.rs",
+            "crates/asus-fan-core/src/power_mode.rs",
+        ),
+        "Out-of-state setup/set-mode/reset and out-of-range inputs return domain errors without mutating state",
     ),
     (
         "pinned-postconditions",
         "postconditions",
         "exhaustive",
-        ("asus_fan/controller.py", "asus_fan/curves.py", "asus_fan/state.py"),
+        (
+            "crates/asus-fan-core/src/controller.rs",
+            "crates/asus-fan-core/src/curves.rs",
+            "crates/asus-fan-core/src/state.rs",
+        ),
         "Every allowed transition updates and pins config.mode, hwmon points, and pwm*_enable accurately",
     ),
     (
         "core-invariants",
         "invariants",
         "exhaustive",
-        ("asus_fan/controller.py", "asus_fan/curves.py", "asus_fan/power_mode.py", "asus_fan/state.py"),
-        "System power mode stays read-only, KDE power-saver maps to quiet, custom curves >= factory, factory_default.json immutable",
+        (
+            "crates/asus-fan-core/src/controller.rs",
+            "crates/asus-fan-core/src/curves.rs",
+            "crates/asus-fan-core/src/power_mode.rs",
+            "crates/asus-fan-core/src/state.rs",
+            "crates/asus-fan-core/src/updater.rs",
+        ),
+        "System power mode stays read-only, KDE power-saver maps to quiet, 1/2/3-fan custom curves >= factory, factory_default.json immutable, updater enforces HTTPS/host allowlist and SHA-256 gate",
     ),
     (
         "system-liveness",
         "liveness",
         "exhaustive",
-        ("asus_fan/controller.py",),
+        ("crates/asus-fan-core/src/controller.rs",),
         "Every uninitialized state reaches initialized via setup; every initialized/drifted state converges via sync or restores factory via reset",
     ),
+)
+
+CORE_ADAPTER_FILES: tuple[str, ...] = (
+    "crates/asus-fan-core/src/error.rs",
+    "crates/asus-fan-core/src/lib.rs",
+    "crates/asus-fan-core/src/sensors.rs",
+    "crates/asus-fan-core/src/watcher.rs",
+    "crates/asusfanctl/src/lib.rs",
+    "crates/asusfanctl/src/main.rs",
+)
+
+GUI_WAIVER_FILES: tuple[str, ...] = (
+    "crates/asusfangui/src/app.rs",
+    "crates/asusfangui/src/lib.rs",
+    "crates/asusfangui/src/main.rs",
+    "crates/asusfangui/src/update_modal.rs",
+    "crates/asusfangui/src/views.rs",
+    "desktop/asusfangui.desktop.in",
 )
 
 
@@ -155,75 +274,152 @@ def main() -> int:
     killed = 0
     survived = 0
 
-    for spec in MUTATIONS:
-        with tempfile.TemporaryDirectory() as tmp:
-            work_root = Path(tmp) / "repo"
-            shutil.copytree(ROOT / "asus_fan", work_root / "asus_fan")
-            shutil.copytree(ROOT / "verify", work_root / "verify")
+    shared_target_dir = ROOT / "target"
+    cargo_env = dict(os.environ)
+    cargo_env["CARGO_TARGET_DIR"] = str(shared_target_dir)
 
-            target_file = work_root / spec.rel_file
-            original = target_file.read_text(encoding="utf-8")
-            if spec.target not in original:
-                print(
-                    f"ERROR: mutation target not found for {spec.defect_id} in {spec.rel_file}",
-                    file=sys.stderr,
+    try:
+        for spec in MUTATIONS:
+            with tempfile.TemporaryDirectory() as tmp:
+                work_root = Path(tmp) / "workspace"
+                work_root.mkdir(parents=True)
+                (work_root / "Cargo.toml").write_text(
+                    TEMP_WORKSPACE_CARGO_TOML, encoding="utf-8"
                 )
-                return 2
-            mutated = original.replace(spec.target, spec.replacement, 1)
-            target_file.write_text(mutated, encoding="utf-8")
+                shutil.copy2(ROOT / "Cargo.lock", work_root / "Cargo.lock")
+                shutil.copytree(
+                    ROOT / "crates" / "asus-fan-core",
+                    work_root / "crates" / "asus-fan-core",
+                )
 
-            cmd = [
-                sys.executable,
-                str(work_root / "verify" / "check_properties.py"),
-                "--property",
-                spec.property_id,
-            ]
-            env = dict(os.environ)
-            env["PYTHONPATH"] = str(work_root)
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-            output = (res.stdout + res.stderr).strip()
-            if res.returncode != 0:
-                killed += 1
-                print(f"KILLED [{spec.defect_id}] -> property '{spec.property_id}' caught defect")
-                if spec.save_red:
-                    digest = hashlib.sha256(output.encode("utf-8")).hexdigest()[:16]
-                    red_file = RED_DIR / f"{spec.property_id}.txt"
-                    header = (
-                        f"# command: python3 verify/check_properties.py --property {spec.property_id}\n"
-                        f"# mutation: {spec.defect_id} ({spec.rel_file})\n"
-                        f"# output_sha256: {digest}\n\n"
+                target_file = work_root / spec.rel_file
+                original = target_file.read_text(encoding="utf-8")
+                count = original.count(spec.target)
+                if count != 1:
+                    print(
+                        f"ERROR: mutation target for {spec.defect_id} matched {count} times in {spec.rel_file} (expected 1)",
+                        file=sys.stderr,
                     )
-                    red_file.write_text(header + output + "\n", encoding="utf-8")
-            else:
-                survived += 1
-                print(
-                    f"SURVIVED [{spec.defect_id}] -> property '{spec.property_id}' MISSED defect!",
-                    file=sys.stderr,
+                    return 2
+                mutated = original.replace(spec.target, spec.replacement, 1)
+                target_file.write_text(mutated, encoding="utf-8")
+
+                cmd = [
+                    "cargo",
+                    "run",
+                    "--quiet",
+                    "--offline",
+                    "-p",
+                    "asus-fan-core",
+                    "--example",
+                    "check_properties",
+                    "--",
+                    "--property",
+                    spec.property_id,
+                ]
+                res = subprocess.run(
+                    cmd,
+                    cwd=work_root,
+                    env=cargo_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
+                output = (res.stdout + res.stderr).strip()
+                expected_marker = f"FAIL [{spec.property_id}]"
+                if res.returncode != 0:
+                    if expected_marker not in output:
+                        print(
+                            f"ERROR: mutation {spec.defect_id} failed without '{expected_marker}' (possible compile error):\n{output}",
+                            file=sys.stderr,
+                        )
+                        return 2
+                    killed += 1
+                    print(
+                        f"KILLED [{spec.defect_id}] -> property '{spec.property_id}' caught defect"
+                    )
+                    if spec.save_red:
+                        digest = hashlib.sha256(output.encode("utf-8")).hexdigest()[:16]
+                        red_file = RED_DIR / f"{spec.property_id}.txt"
+                        header = (
+                            f"# command: cargo run --quiet -p asus-fan-core --example check_properties -- --property {spec.property_id}\n"
+                            f"# mutation: {spec.defect_id} ({spec.rel_file})\n"
+                            f"# output_sha256: {digest}\n\n"
+                        )
+                        red_file.write_text(header + output + "\n", encoding="utf-8")
+                else:
+                    survived += 1
+                    print(
+                        f"SURVIVED [{spec.defect_id}] -> property '{spec.property_id}' MISSED defect!",
+                        file=sys.stderr,
+                    )
+    finally:
+        # Remove mutated asus-fan-core artifacts from the shared target dir so
+        # subsequent commands in the real workspace never execute a mutated build.
+        subprocess.run(
+            ["cargo", "clean", "--offline", "-p", "asus-fan-core"],
+            cwd=ROOT,
+            env=cargo_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
     # Verify green run on unmutated workspace before writing ledger
     green_res = subprocess.run(
-        [sys.executable, str(ROOT / "verify" / "check_properties.py")],
+        [
+            "cargo",
+            "run",
+            "--quiet",
+            "--offline",
+            "-p",
+            "asus-fan-core",
+            "--example",
+            "check_properties",
+        ],
+        cwd=ROOT,
+        env=cargo_env,
         capture_output=True,
         text=True,
         check=False,
     )
     if green_res.returncode != 0:
-        print("ERROR: unmutated property check failed:\n" + green_res.stdout + green_res.stderr, file=sys.stderr)
+        print(
+            "ERROR: unmutated property check failed:\n"
+            + green_res.stdout
+            + green_res.stderr,
+            file=sys.stderr,
+        )
         return 1
 
     # Write verify/ledger.tsv
-    lines = ["id\tkind\tstatus\tlevel\tcovers\tcode_sha256\tcommand\tred_evidence\tproperty"]
+    lines = [
+        "id\tkind\tstatus\tlevel\tcovers\tcode_sha256\tcommand\tred_evidence\tproperty"
+    ]
     for pid, kind, level, covers, desc in LEDGER_ROWS:
         sha = _sha256_files(covers)
-        cmd_str = f"python3 verify/check_properties.py --property {pid}"
+        cmd_str = f"cargo run --quiet -p asus-fan-core --example check_properties -- --property {pid}"
         red_rel = f"verify/red/{pid}.txt"
         lines.append(
             "\t".join(
                 [pid, kind, "holds", level, ",".join(covers), sha, cmd_str, red_rel, desc]
             )
         )
-    # Explicit waivers for pure layout/desktop/packaging glue with no state-machine logic
+    lines.append(
+        "\t".join(
+            [
+                "core-io-cli-waiver",
+                "waived",
+                "waived",
+                "waived",
+                ",".join(CORE_ADAPTER_FILES),
+                _sha256_files(CORE_ADAPTER_FILES),
+                "cargo test --workspace",
+                "-",
+                "Sensor I/O, D-Bus watcher, error types, and CLI privilege guards verified by unit/integration tests; no BFS state-machine logic",
+            ]
+        )
+    )
     lines.append(
         "\t".join(
             [
@@ -231,11 +427,11 @@ def main() -> int:
                 "waived",
                 "waived",
                 "waived",
-                "asus_fan/gui.py,desktop/asus-fan-switcher.desktop",
-                _sha256_files(("asus_fan/gui.py", "desktop/asus-fan-switcher.desktop")),
-                "QT_QPA_PLATFORM=offscreen python3 -m unittest tests/test_gui.py -v",
+                ",".join(GUI_WAIVER_FILES),
+                _sha256_files(GUI_WAIVER_FILES),
+                "cargo test -p asusfangui",
                 "-",
-                "PySide6 widget layout & desktop entry verified by offscreen GUI tests; no core curve/state logic",
+                "GPUI widget layout, update modal, and desktop entry template verified by state tests; no core curve/state logic",
             ]
         )
     )

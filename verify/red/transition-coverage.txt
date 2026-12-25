@@ -1,7 +1,7 @@
-# command: python3 verify/check_properties.py --property transition-coverage
-# mutation: drop-auto-user-mode (asus_fan/power_mode.py)
-# output_sha256: 72254e272cb268b0
+# command: cargo run --quiet -p asus-fan-core --example check_properties -- --property transition-coverage
+# mutation: drop-auto-user-mode (crates/asus-fan-core/src/power_mode.rs)
+# output_sha256: 88e9e06f45960269
 
 FAIL [transition-coverage] (2 issues):
-  - USER_MODES drift: got ('factory', 'quiet', 'balanced', 'performance'), expected ('factory', 'auto', 'quiet', 'balanced', 'performance')
-  - Unexercised actions: ['set_mode:auto']
+  - USER_MODES drift: got ["factory", "quiet", "quiet", "balanced", "performance"], expected {"auto", "balanced", "factory", "performance", "quiet"}
+  - Unexercised actions: ["set_mode:auto"]

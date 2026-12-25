@@ -1,10 +1,10 @@
-# command: python3 verify/check_properties.py --property strict-preconditions
-# mutation: setup-silent-noop-when-initialized (asus_fan/controller.py)
-# output_sha256: 36c967d22b66056e
+# command: cargo run --quiet -p asus-fan-core --example check_properties -- --property strict-preconditions
+# mutation: setup-silent-noop-when-initialized (crates/asus-fan-core/src/controller.rs)
+# output_sha256: e61ef1239568d4e7
 
 FAIL [strict-preconditions] (27 issues):
-  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='quiet', hwmon_enable=2, applied_profile='factory')
-  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='balanced', hwmon_enable=2, applied_profile='factory')
-  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='factory', system_power_mode='performance', hwmon_enable=2, applied_profile='factory')
-  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='auto', system_power_mode='quiet', hwmon_enable=1, applied_profile='quiet')
-  - setup allowed when already initialized: ModelState(initialized=True, factory_exists=True, user_mode='quiet', system_power_mode='quiet', hwmon_enable=1, applied_profile='quiet')
+  - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" }
+  - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "balanced", hwmon_enable: 2, applied_profile: "factory" }
+  - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "performance", hwmon_enable: 2, applied_profile: "factory" }
+  - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("auto"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "quiet" }
+  - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("quiet"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "quiet" }

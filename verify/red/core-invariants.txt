@@ -1,10 +1,10 @@
-# command: python3 verify/check_properties.py --property core-invariants
-# mutation: kde-power-saver-mapped-to-balanced (asus_fan/power_mode.py)
-# output_sha256: 2e60e3ce824f80ba
+# command: cargo run --quiet -p asus-fan-core --example check_properties -- --property core-invariants
+# mutation: kde-power-saver-mapped-to-balanced (crates/asus-fan-core/src/power_mode.rs)
+# output_sha256: 87c6831b1478de5d
 
 FAIL [core-invariants] (44 issues):
-  - normalize_power_mode('Power Save') returned 'balanced', expected 'quiet'
-  - normalize_power_mode('power-saver') returned 'balanced', expected 'quiet'
-  - normalize_power_mode('powersave') returned 'balanced', expected 'quiet'
-  - normalize_power_mode('low-power') returned 'balanced', expected 'quiet'
-  - normalize_power_mode('quiet') returned 'balanced', expected 'quiet'
+  - normalize_power_mode("Power Save") returned "balanced", expected "quiet"
+  - normalize_power_mode("power-saver") returned "balanced", expected "quiet"
+  - normalize_power_mode("powersave") returned "balanced", expected "quiet"
+  - normalize_power_mode("low-power") returned "balanced", expected "quiet"
+  - normalize_power_mode("quiet") returned "balanced", expected "quiet"

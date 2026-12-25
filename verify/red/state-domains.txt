@@ -1,28 +1,10 @@
-# command: python3 verify/check_properties.py --property state-domains
-# mutation: factory-writes-enable-3 (asus_fan/controller.py)
-# output_sha256: 1d8ed09ae0ad8ee7
+# command: cargo run --quiet -p asus-fan-core --example check_properties -- --property state-domains
+# mutation: factory-writes-enable-3 (crates/asus-fan-core/src/controller.rs)
+# output_sha256: 633f4d0ba8e08aa9
 
-Traceback (most recent call last):
-  File "/tmp/tmpkdj0tdlx/repo/verify/check_properties.py", line 527, in <module>
-    raise SystemExit(main())
-                     ~~~~^^
-  File "/tmp/tmpkdj0tdlx/repo/verify/check_properties.py", line 523, in main
-    return run_verification(args.property)
-  File "/tmp/tmpkdj0tdlx/repo/verify/check_properties.py", line 302, in run_verification
-    res = ctl.setup()
-  File "/tmp/tmpkdj0tdlx/repo/asus_fan/controller.py", line 109, in setup
-    self._apply_profile_to_device(device, "factory", factory_data)
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/tmp/tmpkdj0tdlx/repo/asus_fan/controller.py", line 68, in _apply_profile_to_device
-    write_channel_curve(
-    ~~~~~~~~~~~~~~~~~~~^
-        device,
-        ^^^^^^^
-    ...<3 lines>...
-        dry_run=self.dry_run,
-        ^^^^^^^^^^^^^^^^^^^^^
-    )
-    ^
-  File "/tmp/tmpkdj0tdlx/repo/asus_fan/hwmon.py", line 292, in write_channel_curve
-    raise ValueError(f"Invalid enable value: {enable!r} (must be 1 or 2)")
-ValueError: Invalid enable value: 3 (must be 1 or 2)
+FAIL [state-domains] (6 issues):
+  - setup attempted invalid enable domain in ModelState { initialized: false, factory_exists: false, user_mode: None, system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" }: Invalid enable value: 3 (must be 1 or 2)
+  - setup attempted invalid enable domain in ModelState { initialized: false, factory_exists: false, user_mode: None, system_power_mode: "balanced", hwmon_enable: 2, applied_profile: "factory" }: Invalid enable value: 3 (must be 1 or 2)
+  - setup attempted invalid enable domain in ModelState { initialized: false, factory_exists: false, user_mode: None, system_power_mode: "performance", hwmon_enable: 2, applied_profile: "factory" }: Invalid enable value: 3 (must be 1 or 2)
+  - setup attempted invalid enable domain in ModelState { initialized: false, factory_exists: true, user_mode: None, system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" }: Invalid enable value: 3 (must be 1 or 2)
+  - setup attempted invalid enable domain in ModelState { initialized: false, factory_exists: true, user_mode: None, system_power_mode: "balanced", hwmon_enable: 2, applied_profile: "factory" }: Invalid enable value: 3 (must be 1 or 2)
