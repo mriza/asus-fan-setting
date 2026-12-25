@@ -5,7 +5,7 @@ Wants=dbus.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/asus-fan-ctl watch
+ExecStart=/usr/local/bin/asusfanctl watch
 Restart=on-failure
 RestartSec=3
 

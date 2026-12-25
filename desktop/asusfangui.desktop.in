@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ASUS Fan Curve Switcher
+Comment=Switch between Factory Default, Auto Power Mode, Quiet, Balanced, and Performance fan curves
+Exec=__EXEC__
+Icon=__ICON__
+Terminal=false
+StartupNotify=true
+Categories=System;Settings;
+Keywords=asus;fan;cooling;thermal;curve;zenbook;vivobook;tuf;rog;zephyrus;
