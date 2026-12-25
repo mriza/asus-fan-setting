@@ -44,17 +44,23 @@ fn main() {
                     this.handle_main_window_closed(cx);
                     return;
                 }
+                let mut closed_secondary = false;
                 if this
                     .settings_window
                     .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
                 {
                     this.settings_window = None;
+                    closed_secondary = true;
                 }
                 if this
                     .logs_window
                     .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
                 {
                     this.logs_window = None;
+                    closed_secondary = true;
+                }
+                if closed_secondary {
+                    this.handle_secondary_window_closed(cx);
                 }
             });
         })

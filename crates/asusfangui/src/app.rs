@@ -455,6 +455,7 @@ pub struct FanSwitcherApp {
     settings_opening: bool,
     logs_opening: bool,
     quitting: bool,
+    tray_disconnected: bool,
     update_check_gen: u64,
     watcher_lost_deadline: Option<Instant>,
     stop_poll: Arc<AtomicBool>,
@@ -611,6 +612,7 @@ impl FanSwitcherApp {
             settings_opening: false,
             logs_opening: false,
             quitting: false,
+            tray_disconnected: false,
             update_check_gen: 0,
             watcher_lost_deadline: None,
             stop_poll,
@@ -642,7 +644,15 @@ impl FanSwitcherApp {
 
     /// Return whether a `StatusNotifierWatcher` currently has this tray item registered.
     pub fn tray_available(&self) -> bool {
-        self.tray.as_ref().is_some_and(|t| t.is_available())
+        !self.tray_disconnected && self.tray.as_ref().is_some_and(|t| t.is_available())
+    }
+
+    fn is_hidden_without_tray(&self) -> bool {
+        !self.quitting
+            && !self.tray_available()
+            && self.main_window.is_none()
+            && self.settings_window.is_none()
+            && self.logs_window.is_none()
     }
 
     /// Update the in-memory `minimize_to_tray` setting.
@@ -663,6 +673,7 @@ impl FanSwitcherApp {
         cx: &mut Context<Self>,
     ) {
         self.tray = Some(tray);
+        self.tray_disconnected = false;
         self.push_tray_snapshot();
 
         cx.spawn(async move |weak, cx| loop {
@@ -684,16 +695,20 @@ impl FanSwitcherApp {
                 for cmd in batch {
                     this.handle_tray_command(cmd, cx);
                 }
+                if disconnected {
+                    this.tray_disconnected = true;
+                    this.watcher_lost_deadline = None;
+                    if this.is_hidden_without_tray() {
+                        this.open_main_window(cx);
+                    }
+                    return;
+                }
                 if this
                     .watcher_lost_deadline
                     .is_some_and(|d| Instant::now() >= d)
                 {
                     this.watcher_lost_deadline = None;
-                    if !this.tray_available()
-                        && this.main_window.is_none()
-                        && this.settings_window.is_none()
-                        && this.logs_window.is_none()
-                    {
+                    if this.is_hidden_without_tray() {
                         this.open_main_window(cx);
                     }
                 }
@@ -820,6 +835,14 @@ impl FanSwitcherApp {
             self.quit_app(cx);
         } else {
             cx.notify();
+        }
+    }
+
+    /// Respond to a secondary window closing: reopen the main window if no tray host remains
+    /// and no other window is open, preventing an invisible orphan process.
+    pub fn handle_secondary_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.is_hidden_without_tray() {
+            self.open_main_window(cx);
         }
     }
 
