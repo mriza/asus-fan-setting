@@ -930,11 +930,11 @@ fn import_rejects_oversized_wrong_format_version_channels_and_invalid_curves() {
 
     // profile.channels mismatching profile.curves.keys()
     let mut mismatched_keys = valid_profile.clone();
-    mismatched_keys.channels = vec!["pwm1".to_string()];
+    mismatched_keys.curves.remove("pwm2");
     let bytes = serde_json::to_vec(&mismatched_keys).unwrap();
     assert!(matches!(
         parse_and_validate_profile_import(&bytes, &channels, &factory),
-        Err(AsusFanError::InvalidCurve(_))
+        Err(AsusFanError::InvalidCurve(msg)) if msg.contains("curves contain")
     ));
 
     // Duplicate channel in profile.channels

@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -635,18 +636,23 @@ impl SettingsView {
                     let (rtx, rrx) = mpsc::channel();
                     thread::spawn(move || {
                         let outcome = (|| -> Result<CurveEditorDraft, String> {
-                            let meta = fs::metadata(&path)
+                            let file = fs::File::open(&path)
+                                .map_err(|err| format!("Cannot open file: {err}"))?;
+                            let meta = file
+                                .metadata()
                                 .map_err(|err| format!("Cannot read file metadata: {err}"))?;
                             if !meta.is_file() {
                                 return Err("Selected path is not a regular file.".to_string());
                             }
-                            if meta.len() > MAX_IMPORT_FILE_BYTES as u64 {
+                            let mut bytes = Vec::new();
+                            file.take((MAX_IMPORT_FILE_BYTES + 1) as u64)
+                                .read_to_end(&mut bytes)
+                                .map_err(|err| format!("Cannot read file: {err}"))?;
+                            if bytes.len() > MAX_IMPORT_FILE_BYTES {
                                 return Err(format!(
                                     "File exceeds maximum size of {MAX_IMPORT_FILE_BYTES} bytes."
                                 ));
                             }
-                            let bytes = fs::read(&path)
-                                .map_err(|err| format!("Cannot read file: {err}"))?;
                             let exported = parse_and_validate_profile_import(
                                 &bytes,
                                 &expected_channels,

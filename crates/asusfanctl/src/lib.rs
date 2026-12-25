@@ -624,4 +624,33 @@ mod tests {
             "dry-run self-update must not write events.log"
         );
     }
+
+    #[test]
+    fn self_update_dry_run_rejects_unauthorized_callers_with_privilege_error() {
+        let tmp = TempDir::new().expect("tempdir");
+        let controller = FanController::new(StateStore::new(tmp.path()), true);
+
+        for (euid, sudo_user) in [(1000, None), (0, Some("root")), (0, None)] {
+            let mut out = Vec::new();
+            let mut installer_called = false;
+            let res = execute_self_update(
+                &controller,
+                euid,
+                sudo_user,
+                true,
+                &mut out,
+                |_ver, _user| {
+                    installer_called = true;
+                    panic!("unauthorized dry-run must not invoke installer");
+                },
+            );
+            assert!(
+                matches!(res, Err(AsusFanError::PrivilegeError(_))),
+                "expected PrivilegeError for euid={euid}, sudo_user={sudo_user:?}, got {res:?}"
+            );
+            assert!(!installer_called);
+            assert!(out.is_empty());
+        }
+        assert!(!tmp.path().join("events.log").exists());
+    }
 }

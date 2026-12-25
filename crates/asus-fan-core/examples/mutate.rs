@@ -265,7 +265,7 @@ const LEDGER_ROWS: &[LedgerRow] = &[
             "crates/asus-fan-core/src/state.rs",
             "crates/asus-fan-core/src/updater.rs",
         ],
-        description: "System power mode stays read-only, KDE power-saver maps to quiet, 1/2/3-fan custom curves >= factory, strict factory-floor and JSON import floor validation reject below-factory curves, EventLog caps at 300 with UTF-8 self-healing and skips dry_run writes, ServiceState stays read-only, factory_default.json immutable, updater enforces HTTPS/host allowlist and SHA-256 gate",
+        description: "System power mode stays read-only, KDE power-saver maps to quiet, 1/2/3-fan custom curves >= factory, strict factory-floor and JSON import floor validation reject below-factory curves, EventLog caps at 300 and skips dry_run writes, factory_default.json immutable, updater enforces HTTPS/host allowlist and SHA-256 gate",
     },
     LedgerRow {
         id: "system-liveness",
@@ -529,7 +529,7 @@ fn write_ledger(root: &Path, ledger_path: &Path) -> io::Result<()> {
     }
 
     lines.push(format!(
-        "core-io-cli-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test --workspace\t-\tSensor I/O, bounded event log, D-Bus watcher, error types, and CLI privilege guards verified by unit/integration tests; no BFS state-machine logic",
+        "core-io-cli-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test --workspace\t-\tSensor I/O, bounded event log with UTF-8 self-healing, read-only ServiceState D-Bus watcher, error types, and CLI privilege guards verified by unit/integration tests; no BFS state-machine logic",
         CORE_ADAPTER_FILES.join(","),
         sha256_files(root, CORE_ADAPTER_FILES)?
     ));
