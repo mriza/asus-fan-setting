@@ -1,8 +1,8 @@
 # command: cargo run --quiet -p asus-fan-core --example check_properties -- --property strict-preconditions
 # mutation: setup-silent-noop-when-initialized (crates/asus-fan-core/src/controller.rs)
-# output_sha256: e61ef1239568d4e7
+# output_sha256: bb105af60322f386
 
-FAIL [strict-preconditions] (27 issues):
+FAIL [strict-preconditions] (39 issues):
   - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" }
   - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "balanced", hwmon_enable: 2, applied_profile: "factory" }
   - setup allowed when already initialized: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "performance", hwmon_enable: 2, applied_profile: "factory" }

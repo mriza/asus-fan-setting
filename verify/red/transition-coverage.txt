@@ -1,7 +1,7 @@
 # command: cargo run --quiet -p asus-fan-core --example check_properties -- --property transition-coverage
 # mutation: drop-auto-user-mode (crates/asus-fan-core/src/power_mode.rs)
-# output_sha256: 88e9e06f45960269
+# output_sha256: 969185342ff3c38c
 
 FAIL [transition-coverage] (2 issues):
-  - USER_MODES drift: got ["factory", "quiet", "quiet", "balanced", "performance"], expected {"auto", "balanced", "factory", "performance", "quiet"}
+  - USER_MODES drift: got ["factory", "quiet", "quiet", "balanced", "performance", "user1", "user2"], expected {"auto", "balanced", "factory", "performance", "quiet", "user1", "user2"}
   - Unexercised actions: ["set_mode:auto"]

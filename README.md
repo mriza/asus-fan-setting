@@ -7,25 +7,27 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
 ## Key Features
 
 1. **Universal dynamic `hwmon` & multi-fan detection** — locates `/sys/class/hwmon/hwmon*` with `name=asus_custom_fan_curve` on every run (never persisted statically), supports **1-, 2-, and 3-fan laptops** (`pwm1`, `pwm2`, `pwm3`, ...), discovers companion `name=asus` RPM sensors dynamically, and detects temperature scale (`°C` vs `m°C`).
-2. **4 Fan Curve Profiles (per detected channel):**
+2. **6 Fan Curve Profiles (per detected channel):**
    - **Factory Default** — captured verbatim from `hwmon` during initial Setup (`factory_default.json`, preserved across `reset` and upgrades).
    - **Quiet** — low-noise profile for light tasks and battery use (`30°C→0%` up to `92°C→90%`).
    - **Balanced** — progressive cool curve tuned to avoid noisy CPU boost spikes (`30°C→20%` up to `85°C→100%`).
    - **Performance** — early, aggressive cooling for sustained heavy workloads (`30°C→30%` up to `82°C→100%`).
+   - **User 1** & **User 2** — editable custom profiles seeded from `Balanced` and `Performance`, strictly validated against the laptop's interpolated **Factory Default** floor (never silently lowered below factory).
    - `Balanced` and `Performance` automatically lift any point where the laptop's captured factory curve is higher (*auto-lift safety floor*).
-3. **5 User Modes (`asusfanctl` & `asusfangui`):**
-   - `factory` — restores the factory curves (`pwm*_enable = 2`).
-   - `auto` — follows the system Power Mode (*strictly read-only*): KDE **Power Save** (`power-saver`/`quiet`) → `quiet`, `balanced` → `balanced`, `performance` → `performance`.
-   - `quiet`, `balanced`, `performance` — locks the fan curve manually without changing or forcing the system Power Mode.
-4. **Live CPU & GPU Telemetry (`asusfanctl status` & `asusfangui`):**
-   - Reads CPU temperature (`k10temp`/`coretemp`/`acpitz`), iGPU temperature (`amdgpu`/`i915`/`xe`), and all detected fan RPM sensors directly from sysfs.
-   - Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when `suspended` on battery so it never wakes the discrete GPU.
-   - The `asusfangui` window refreshes live temperatures and fan speeds every **2 seconds** while open and adapts its curve table columns dynamically to 1, 2, or 3 fans.
-5. **Full Persistence & Hardened Headless Privilege Separation:**
-   - `asus-fan-boot.service` (reapplies on boot/reboot via `/usr/local/bin/asusfanctl sync`)
-   - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate)
-   - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & per-channel `pwm*_enable` drift with a `500 ms` debounce)
-   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces an explicit `/etc/sudoers.d/asusfanctl` subcommand allowlist (no `--state-dir` allowed under `sudo`).
+3. **Compact 3-Mode UI (`asusfangui`) & 7 User Modes (`asusfanctl`):**
+   - **Factory Default** (`factory`) — restores the factory curves (`pwm*_enable = 2`).
+   - **Auto** (`auto`) — follows the system Power Mode (*strictly read-only*): KDE **Power Save** (`power-saver`/`quiet`) → `quiet`, `balanced` → `balanced`, `performance` → `performance`.
+   - **Manual** (`quiet`, `balanced`, `performance`, `user1`, `user2`) — selects a fixed fan curve profile from the dropdown without changing or forcing the system Power Mode.
+4. **Live CPU & GPU Telemetry, Settings & Logs Windows (`asusfangui`):**
+   - Main window (`500×440`) reads CPU temperature (`k10temp`/`coretemp`/`acpitz`), iGPU temperature (`amdgpu`/`i915`/`xe`), and all detected fan RPM sensors directly from sysfs. Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when `suspended` on battery so it never wakes the discrete GPU.
+   - Single-instance **Settings** window (`660×600`) provides **General** polling interval configuration (default **2 s**, presets `1`, `2`, `3`, `5`, `10` s, clamped `1..=30` s, live reload without restart, saved to `~/.config/asusfangui/settings.json`) and a **Fan Curves** tab for previewing all profiles and editing/saving `User 1` and `User 2` with strict factory-floor validation.
+   - Single-instance **Logs** window (`640×480`) displays the bounded persistent backend event log (`events.log`, newest first, up to **300** entries) with level/source filtering.
+5. **Full Persistence, Event Log & Hardened Headless Privilege Separation:**
+   - `asus-fan-boot.service` (reapplies on boot/reboot via `/usr/local/bin/asusfanctl sync --source boot`)
+   - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate via `/usr/local/bin/asusfanctl sync --source wake`)
+   - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & per-channel `pwm*_enable` drift with a `500 ms` debounce, logging deduplicated errors per failure episode)
+   - Bounded JSONL backend event log (`/var/lib/asus-fan-ctl/events.log`, capped at `300` entries under dedicated `.events.lock`) recording state changes and errors without logging periodic telemetry polls or failing fan operations.
+   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces an explicit `/etc/sudoers.d/asusfanctl` subcommand allowlist (no wildcards or `--state-dir` allowed under `sudo`, including fixed `save-profile user1` and `save-profile user2` entries).
 6. **In-App Check for Updates (`Tools → Check for Updates…`):**
    - Checks GitHub Releases via HTTPS (`rustls`) with strict host/redirect validation (`github.com` / `*.githubusercontent.com`), verifies the release's standalone `install.sh` against `SHA256SUMS.txt`, prompts for restart confirmation, and runs `sudo -n /usr/local/bin/asusfanctl self-update` (`install.sh --from-updater`).
 
@@ -69,19 +71,20 @@ less install.sh && chmod +x install.sh && ./install.sh
 curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash
 ```
 
-To install a specific version tag, set `ASUS_FAN_VERSION=v0.3.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
+To install a specific version tag, set `ASUS_FAN_VERSION=v0.4.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
 
 ### Installed File Layout (Root vs. User-Space)
 
 - **Root CLI, Daemon & State:**
   - `/opt/asus-fan-ctl/bin/asusfanctl` (symlinked at `/usr/local/bin/asusfanctl`)
   - `/opt/asus-fan-ctl/systemd/asus-fan-{boot,wake,watch}.service` (symlinked in `/etc/systemd/system/`)
-  - `/etc/sudoers.d/asusfanctl` (explicit subcommand allowlist, validated via `visudo`; `--state-dir` is forbidden under `sudo`)
-  - `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json`)
-- **User-Space Desktop GUI (`~/.local/`):**
+  - `/etc/sudoers.d/asusfanctl` (explicit subcommand allowlist including `save-profile user1` and `save-profile user2`, validated via `visudo`; `--state-dir` is forbidden under `sudo`)
+  - `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json`, `events.log`, `.events.lock`)
+- **User-Space Desktop GUI (`~/.local/` & `~/.config/`):**
   - `~/.local/bin/asusfangui`
   - `~/.local/share/icons/hicolor/128x128/apps/asusfangui.png`
   - `~/.local/share/applications/asusfangui.desktop` (with resolved absolute `Exec=` and `Icon=` paths)
+  - `~/.config/asusfangui/settings.json` (or `$XDG_CONFIG_HOME/asusfangui/settings.json`, storing user polling interval preference)
 
 ### Updating & Migrating from Python v1/v2
 
@@ -113,10 +116,14 @@ Or from a repository checkout / extracted tarball:
 
 # Or control via headless CLI:
 asusfanctl status --with-curves
+asusfanctl logs --limit 200            # Read recent backend events (newest first, JSON)
 sudo asusfanctl setup
 sudo asusfanctl set-mode auto          # Follow Power Mode (KDE Power Save -> Quiet)
 sudo asusfanctl set-mode balanced      # Lock Balanced curve
 sudo asusfanctl set-mode performance   # Lock Performance curve (system Power Mode stays untouched)
+sudo asusfanctl set-mode user1         # Lock custom User 1 curve
+sudo asusfanctl save-profile user1 < profile.json   # Validate (>= factory floor) and save User 1
+sudo asusfanctl sync --source cli     # Reapply current mode and log source label
 sudo asusfanctl check-update           # Query GitHub Releases for a newer version
 sudo asusfanctl self-update            # Download, SHA-256 verify, and install the latest release
 sudo asusfanctl reset                  # Restore Factory Default & remove active custom config

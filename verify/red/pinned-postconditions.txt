@@ -1,10 +1,10 @@
 # command: cargo run --quiet -p asus-fan-core --example check_properties -- --property pinned-postconditions
 # mutation: set-mode-forgets-save-config (crates/asus-fan-core/src/controller.rs)
-# output_sha256: a0d810c572df5a62
+# output_sha256: 45d1f95bd78b5335
 
-FAIL [pinned-postconditions] (48 issues):
+FAIL [pinned-postconditions] (108 issues):
   - set_mode(auto) postcondition failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" } -> ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "quiet" }
   - set_mode(quiet) postcondition failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" } -> ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "quiet" }
   - set_mode(balanced) postcondition failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" } -> ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "balanced" }
   - set_mode(performance) postcondition failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" } -> ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "performance" }
-  - set_mode(auto) postcondition failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "balanced", hwmon_enable: 2, applied_profile: "factory" } -> ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "balanced", hwmon_enable: 1, applied_profile: "balanced" }
+  - set_mode(user1) postcondition failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" } -> ModelState { initialized: true, factory_exists: true, user_mode: Some("factory"), system_power_mode: "quiet", hwmon_enable: 1, applied_profile: "user1" }

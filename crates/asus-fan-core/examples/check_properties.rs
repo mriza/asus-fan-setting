@@ -9,8 +9,10 @@ use std::sync::Arc;
 use asus_fan_core::controller::FanController;
 use asus_fan_core::curves::{
     generate_custom_profiles, interpolate_pwm, pct_to_pwm, validate_curve,
+    validate_curve_above_factory,
 };
 use asus_fan_core::error::AsusFanError;
+use asus_fan_core::event_log::{EventLog, LogLevel, MAX_LOG_ENTRIES};
 use asus_fan_core::hwmon::{discover_hwmon, read_channel_curve, read_enable};
 use asus_fan_core::power_mode::{
     normalize_power_mode, read_system_power_mode, resolve_target_profile, SYSTEM_POWER_MODES,
@@ -139,7 +141,9 @@ fn setup_sandbox(base_dir: &Path, state: &ModelState, profiles: &ProfileMap) -> 
     }
 
     let hw_curves = match state.applied_profile.as_str() {
-        "quiet" | "balanced" | "performance" => profiles[&state.applied_profile].clone(),
+        "quiet" | "balanced" | "performance" | "user1" | "user2" => {
+            profiles[&state.applied_profile].clone()
+        }
         "dirty" => BTreeMap::from([
             ("pwm1".to_string(), DIRTY_CUSTOM_PWM1.to_vec()),
             ("pwm2".to_string(), DIRTY_CUSTOM_PWM2.to_vec()),
@@ -206,7 +210,7 @@ fn classify_hwmon_profile(hw_dir: &Path, profiles: &ProfileMap) -> Result<String
     if p1 == FACTORY_PWM1 && p2 == FACTORY_PWM2 {
         return Ok("factory".to_string());
     }
-    for name in ["quiet", "balanced", "performance"] {
+    for name in ["quiet", "balanced", "performance", "user1", "user2"] {
         if p1 == profiles[name]["pwm1"] && p2 == profiles[name]["pwm2"] {
             return Ok(name.to_string());
         }
@@ -402,6 +406,100 @@ fn check_domain_and_curve_invariants(failures: &mut BTreeMap<&'static str, Vec<S
             }
         }
     }
+
+    // Strict factory-floor validation for custom profiles (rejects 1 PWM below floor)
+    let factory_ref = FACTORY_PWM1.to_vec();
+    if validate_curve_above_factory(&factory_ref, &factory_ref).is_err() {
+        push_failure(
+            failures,
+            "core-invariants",
+            "validate_curve_above_factory rejected exact factory curve".to_string(),
+        );
+    }
+    let mut below_factory = factory_ref.clone();
+    below_factory[0].1 -= 1;
+    if validate_curve_above_factory(&below_factory, &factory_ref).is_ok() {
+        push_failure(
+            failures,
+            "core-invariants",
+            "validate_curve_above_factory accepted curve 1 PWM below factory floor".to_string(),
+        );
+    }
+
+    // EventLog cap and dry_run write suppression check
+    let log_tmp = tempfile::tempdir().expect("create event log tempdir");
+    let event_log = EventLog::new(log_tmp.path());
+    for i in 0..(MAX_LOG_ENTRIES + 5) {
+        event_log.append(LogLevel::Info, "verify", "cap", format!("entry {i}"));
+    }
+    let recent = event_log.read_recent(MAX_LOG_ENTRIES + 50);
+    if recent.len() != MAX_LOG_ENTRIES {
+        push_failure(
+            failures,
+            "core-invariants",
+            format!(
+                "EventLog retained {} entries, expected cap {MAX_LOG_ENTRIES}",
+                recent.len()
+            ),
+        );
+    } else {
+        let expected_newest = format!("entry {}", MAX_LOG_ENTRIES + 4);
+        if recent[0].message != expected_newest {
+            push_failure(
+                failures,
+                "core-invariants",
+                format!(
+                    "EventLog newest entry mismatch: got {:?}, expected {expected_newest:?}",
+                    recent[0].message
+                ),
+            );
+        }
+    }
+
+    let dry_tmp = tempfile::tempdir().expect("create dry_run tempdir");
+    let dry_hw_root = dry_tmp.path().join("hwmon");
+    let dry_hw_dir = dry_hw_root.join("hwmon8");
+    fs::create_dir_all(&dry_hw_dir).expect("create dry hwmon8");
+    fs::write(dry_hw_dir.join("name"), "asus_custom_fan_curve\n").expect("write dry name");
+    for (idx, &(t, p)) in FACTORY_PWM1.iter().enumerate() {
+        let pt = idx + 1;
+        fs::write(
+            dry_hw_dir.join(format!("pwm1_auto_point{pt}_temp")),
+            format!("{t}\n"),
+        )
+        .expect("write dry temp");
+        fs::write(
+            dry_hw_dir.join(format!("pwm1_auto_point{pt}_pwm")),
+            format!("{p}\n"),
+        )
+        .expect("write dry pwm");
+    }
+    fs::write(dry_hw_dir.join("pwm1_enable"), "2\n").expect("write dry enable");
+    let dry_profile_file = dry_tmp.path().join("platform_profile");
+    fs::write(&dry_profile_file, "balanced\n").expect("write dry platform_profile");
+    let dry_hw_env = HashMap::from([(
+        "ASUS_FAN_HWMON_DIR".to_string(),
+        dry_hw_dir.display().to_string(),
+    )]);
+    let dry_pm_env = HashMap::from([(
+        "ASUS_FAN_PLATFORM_PROFILE_FILE".to_string(),
+        dry_profile_file.display().to_string(),
+    )]);
+    let dry_store = StateStore::new(dry_tmp.path().join("state"));
+    let dry_ctl = FanController::new(dry_store, true)
+        .with_hwmon_discoverer(Arc::new(move || discover_hwmon(&dry_hw_root, &dry_hw_env)))
+        .with_power_mode_reader(Arc::new(move || read_system_power_mode(&dry_pm_env, None)));
+    let _ = dry_ctl.setup();
+    let _ = dry_ctl.set_mode("balanced");
+    let _ = dry_ctl.sync();
+    let _ = dry_ctl.reset();
+    if dry_ctl.event_log().log_file().exists() {
+        push_failure(
+            failures,
+            "core-invariants",
+            "EventLog wrote events.log while dry_run=true".to_string(),
+        );
+    }
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -412,7 +510,7 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) {
-    let valid_url = format!("{GITHUB_DOWNLOAD_PREFIX}v0.3.0/{INSTALL_SCRIPT_ASSET_NAME}");
+    let valid_url = format!("{GITHUB_DOWNLOAD_PREFIX}v0.4.0/{INSTALL_SCRIPT_ASSET_NAME}");
     if let Err(err) = validate_initial_download_url(&valid_url) {
         push_failure(
             failures,
@@ -422,10 +520,10 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
     }
 
     for bad_url in [
-        "http://github.com/mriza/asus-fan-setting/releases/download/v0.3.0/install.sh",
-        "https://evil.example/mriza/asus-fan-setting/releases/download/v0.3.0/install.sh",
-        "https://github.com/other/repo/releases/download/v0.3.0/install.sh",
-        "https://github.com/mriza/asus-fan-setting/releases/download/v0.3.0/../evil/install.sh",
+        "http://github.com/mriza/asus-fan-setting/releases/download/v0.4.0/install.sh",
+        "https://evil.example/mriza/asus-fan-setting/releases/download/v0.4.0/install.sh",
+        "https://github.com/other/repo/releases/download/v0.4.0/install.sh",
+        "https://github.com/mriza/asus-fan-setting/releases/download/v0.4.0/../evil/install.sh",
     ] {
         if validate_initial_download_url(bad_url).is_ok() {
             push_failure(
@@ -437,7 +535,7 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
     }
 
     for allowed_redirect in [
-        "https://github.com/mriza/asus-fan-setting/releases/download/v0.3.0/install.sh",
+        "https://github.com/mriza/asus-fan-setting/releases/download/v0.4.0/install.sh",
         "https://objects.githubusercontent.com/github-production-release-asset/12345",
     ] {
         if let Err(err) = validate_redirect_url(allowed_redirect) {
@@ -450,7 +548,7 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
     }
 
     for bad_redirect in [
-        "http://github.com/mriza/asus-fan-setting/releases/download/v0.3.0/install.sh",
+        "http://github.com/mriza/asus-fan-setting/releases/download/v0.4.0/install.sh",
         "http://objects.githubusercontent.com/asset",
         "https://evil.example/install.sh",
         "https://github.com.evil.example/install.sh",
@@ -468,7 +566,7 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
     let good_script = b"#!/usr/bin/env bash\necho ok\n";
     let good_digest = sha256_hex(good_script);
     let checksums = format!(
-        "{good_digest}  {INSTALL_SCRIPT_ASSET_NAME}\n{}  asus-fan-setting-v0.3.0-linux-x86_64.tar.gz\n",
+        "{good_digest}  {INSTALL_SCRIPT_ASSET_NAME}\n{}  asus-fan-setting-v0.4.0-linux-x86_64.tar.gz\n",
         "0".repeat(64)
     );
 
@@ -574,8 +672,15 @@ fn run_verification(target_property: Option<&str>) -> i32 {
     check_domain_and_curve_invariants(&mut failures);
     check_updater_invariants(&mut failures);
 
-    let base_profiles =
+    let mut base_profiles =
         generate_custom_profiles(&factory_curves_2fan()).expect("generate base profiles");
+    // Give user1/user2 distinct valid curves above the factory floor so hwmon
+    // classification uniquely identifies all 7 user modes.
+    for name in ["user1", "user2"] {
+        if let Some(pwm1) = base_profiles.get_mut(name).and_then(|m| m.get_mut("pwm1")) {
+            pwm1[0].1 += 1;
+        }
+    }
 
     let mut init_states = Vec::new();
     for factory_exists in [false, true] {
@@ -952,10 +1057,17 @@ fn run_verification(target_property: Option<&str>) -> i32 {
     }
 
     // Transition coverage check
-    let expected_user_modes: BTreeSet<&str> =
-        ["factory", "auto", "quiet", "balanced", "performance"]
-            .into_iter()
-            .collect();
+    let expected_user_modes: BTreeSet<&str> = [
+        "factory",
+        "auto",
+        "quiet",
+        "balanced",
+        "performance",
+        "user1",
+        "user2",
+    ]
+    .into_iter()
+    .collect();
     let actual_user_modes: BTreeSet<&str> = USER_MODES.into_iter().collect();
     if actual_user_modes != expected_user_modes {
         push_failure(

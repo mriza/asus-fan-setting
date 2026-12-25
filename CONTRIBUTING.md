@@ -42,9 +42,9 @@ cd asus-fan-setting
 
 ### Repository Layout
 
-- `crates/asus-fan-core/` — shared domain logic (`hwmon.rs`, `curves.rs`, `power_mode.rs`, `state.rs`, `controller.rs`, `watcher.rs`, `sensors.rs`, `updater.rs`, `error.rs`) plus `examples/check_properties.rs` and `examples/mutate.rs`
+- `crates/asus-fan-core/` — shared domain logic (`hwmon.rs`, `curves.rs`, `power_mode.rs`, `state.rs`, `event_log.rs`, `controller.rs`, `watcher.rs`, `sensors.rs`, `updater.rs`, `error.rs`) plus `examples/check_properties.rs` and `examples/mutate.rs`
 - `crates/asusfanctl/` — headless CLI and systemd daemon binary (`/opt/asus-fan-ctl/bin/asusfanctl`, zero graphics/GUI/OpenSSL linkage)
-- `crates/asusfangui/` — user-space GPUI `0.3` desktop GUI (`~/.local/bin/asusfangui`), including the `update_modal.rs` state machine
+- `crates/asusfangui/` — user-space GPUI `0.3` desktop GUI (`~/.local/bin/asusfangui`), including the compact main window (`app.rs`, `views.rs`), `settings_store.rs`, `settings_view.rs`, `curve_editor.rs`, `logs_model.rs`, `logs_view.rs`, and `update_modal.rs`
 - `systemd/` — `asus-fan-boot.service`, `asus-fan-wake.service`, and `asus-fan-watch.service` unit files
 - `desktop/` — `asusfangui.desktop.in` template rendered into `~/.local/share/applications/asusfangui.desktop`
 - `install.sh` / `uninstall.sh` — distro-independent state-aware installer and uninstaller
@@ -57,10 +57,11 @@ Every change must preserve these core constraints:
 2. **Strictly read-only toward system Power Mode:** Never write to `platform_profile`, `throttle_thermal_policy`, or invoke `tuned-adm` / `powerprofilesctl` to mutate power profiles.
 3. **Dynamic `hwmon` detection:** Never persist `/sys/class/hwmon/hwmonN` paths statically across runs. Always match `name == "asus_custom_fan_curve"` and handle both `1` (°C) and `1000` (m°C) temperature scales.
 4. **Validated atomic JSON state:** Write JSON atomically (temp file + `fsync` + `rename`) under `flock`; never source state from shell scripts.
-5. **Immutable `factory_default.json`:** Normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`, `self-update`, upgrades) must never delete or overwrite the captured factory curve backup.
-6. **Battery-safe GPU polling:** Always check PCI `runtime_status` before calling `nvidia-smi` so a runtime-suspended discrete GPU is never woken up.
-7. **Sudoers & updater security boundaries:** Reject `--state-dir` and strip `ASUS_FAN_*` override env vars when running via `sudo` (`euid == 0` with non-root `SUDO_USER`); enforce HTTPS-only GitHub endpoints (`github.com` / `*.githubusercontent.com`) and SHA-256 verification before running `install.sh --from-updater`.
-8. **English-only codebase and docs:** Keep all code, comments, UI text, tests, and documentation in English.
+5. **Immutable `factory_default.json` & strict custom-profile floor:** Normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`, `save-profile`, `self-update`, upgrades) must never delete or overwrite the captured factory curve backup, and saving `user1`/`user2` curves below the interpolated `Factory Default` floor must be strictly rejected (never silently auto-lifted).
+6. **Bounded, non-blocking event logging:** Never log periodic temperature/RPM polls or no-op watcher ticks; never let `events.log` I/O failures abort fan operations; cap `events.log` at `300` entries under `.events.lock`; never write `events.log` or state files when `--dry-run` is active.
+7. **Battery-safe GPU polling:** Always check PCI `runtime_status` before calling `nvidia-smi` so a runtime-suspended discrete GPU is never woken up.
+8. **Sudoers & updater security boundaries:** Reject `--state-dir` and strip `ASUS_FAN_*` override env vars when running via `sudo` (`euid == 0` with non-root `SUDO_USER`); keep `/etc/sudoers.d/asusfanctl` wildcard-free (including fixed `save-profile user1`/`user2` entries); enforce HTTPS-only GitHub endpoints (`github.com` / `*.githubusercontent.com`) and SHA-256 verification before running `install.sh --from-updater`.
+9. **English-only codebase and docs:** Keep all code, comments, UI text, tests, and documentation in English.
 
 ## Required Verification Before Opening a Pull Request
 
@@ -97,6 +98,6 @@ bash -n install.sh uninstall.sh
 - [ ] `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - [ ] `cargo test --workspace` passes.
 - [ ] `cargo run --quiet -p asus-fan-core --example check_properties` passes all 6 exhaustive properties.
-- [ ] `cargo run --quiet -p asus-fan-core --example mutate` kills all planted defects (`survived=0`) and updates `verify/ledger.tsv`.
+- [ ] `cargo run --quiet -p asus-fan-core --example mutate` kills all 12 planted defects (`survived=0`) and updates `verify/ledger.tsv`.
 - [ ] `ldd target/release/asusfanctl` shows no GUI, graphics, or OpenSSL libraries.
 - [ ] Commit messages are concise and descriptive (e.g., `feat(curves): ...`, `fix(watcher): ...`, `ci,docs: ...`).

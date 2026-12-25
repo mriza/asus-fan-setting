@@ -5,6 +5,28 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **Compact 3-mode `asusfangui` redesign (`500×440`):**
+  - Replaced the single crowded window with a clean 3-mode selector (`Factory Default`, `Auto`, `Manual` + profile dropdown) sharing state with single-instance **Settings** (`660×600`) and **Logs** (`640×480`) secondary GPUI windows.
+- **Settings window & persistent user preferences (`~/.config/asusfangui/settings.json`):**
+  - **General** tab configures live telemetry polling interval (default `2 s`, presets `1`/`2`/`3`/`5`/`10` s, clamped `1..=30` s) via `Arc<AtomicU64>` without requiring a restart.
+  - **Fan Curves** tab previews all profiles and edits/saves custom `User 1` and `User 2` profiles.
+- **Custom user profiles (`user1`, `user2`) with strict factory-floor validation:**
+  - Extended `USER_MODES` to 7 modes (`factory`, `auto`, `quiet`, `balanced`, `performance`, `user1`, `user2`), backward-compatible with legacy `v0.2`/`v0.3.0` `profiles.json` (synthesizes `user1 = balanced`, `user2 = performance` in memory).
+  - Strictly rejects any point below the interpolated `Factory Default` PWM floor in both `asusfangui` and `asusfanctl save-profile` (`min_allowed_pct_for_pwm` ceiling-clamps initial/reset editor drafts so they remain immediately valid).
+- **Bounded persistent backend event log (`events.log`) & Logs window:**
+  - Added `asus-fan-core::event_log::EventLog` storing up to `300` JSONL entries under a dedicated `.events.lock` file, with best-effort writes (never failing fan operations) and `--dry-run` suppression.
+  - Added deduplicated watcher error logging (one `Error` per failure episode until sync succeeds) and `asusfanctl logs [--limit N]` + `asusfanctl sync --source <cli|boot|wake|watch>`.
+- **Headless custom-profile CLI & hardened sudoers:**
+  - Added `asusfanctl save-profile user1|user2` reading bounded JSON from stdin (`MAX_PROFILE_STDIN_BYTES = 65_536`), exiting `2` on malformed/oversized CLI input and `1` on domain violations.
+  - Added fixed, wildcard-free `/etc/sudoers.d/asusfanctl` entries for `save-profile user1` and `save-profile user2`.
+
+### Changed
+- Updated `systemd/asus-fan-boot.service` and `systemd/asus-fan-wake.service` to pass `--source boot` / `--source wake` to `asusfanctl sync`.
+- Extended `100x` formal verification (`check_properties.rs` covers all 7 `USER_MODES`, strict factory-floor rejection, and `EventLog` cap/`dry_run` checks; `mutate.rs` kills 12 planted defects with `survived=0` and covers all new modules in `verify/ledger.tsv`).
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

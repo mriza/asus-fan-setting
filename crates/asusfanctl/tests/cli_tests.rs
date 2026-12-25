@@ -148,7 +148,7 @@ fn parse_json_stdout(output: &Output) -> Value {
 }
 
 #[test]
-fn cli_version_flag_outputs_0_3_0() {
+fn cli_version_flag_outputs_0_4_0() {
     let out = Command::new(bin_path())
         .arg("--version")
         .output()
@@ -156,8 +156,8 @@ fn cli_version_flag_outputs_0_3_0() {
     assert!(out.status.success(), "--version must exit 0");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("0.3.0"),
-        "expected 0.3.0 in --version output, got: {stdout:?}"
+        stdout.contains("0.4.0"),
+        "expected 0.4.0 in --version output, got: {stdout:?}"
     );
 }
 
@@ -169,7 +169,7 @@ fn cli_status_uninit_outputs_valid_json() {
     let json = parse_json_stdout(&out);
 
     assert_eq!(json["initialized"], Value::Bool(false));
-    assert_eq!(json["version"], Value::String("0.3.0".to_string()));
+    assert_eq!(json["version"], Value::String("0.4.0".to_string()));
     assert_eq!(json["channels"], serde_json::json!(["pwm1", "pwm2"]));
     assert!(json.get("temperatures").is_some());
     assert_eq!(json["temperatures"]["cpu_c"], serde_json::json!(54.0));

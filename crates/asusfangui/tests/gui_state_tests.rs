@@ -46,7 +46,7 @@ fn make_status(channels: &[&str], system_power_mode: &str) -> StatusPayload {
     curves.insert("balanced".to_string(), profile_curves);
 
     StatusPayload {
-        version: "0.3.0".to_string(),
+        version: "0.4.0".to_string(),
         initialized: true,
         has_factory_default: true,
         hwmon_path: Some("/sys/class/hwmon/hwmon5".to_string()),
@@ -75,13 +75,13 @@ fn make_status(channels: &[&str], system_power_mode: &str) -> StatusPayload {
 
 fn sample_update_info() -> UpdateCheckResult {
     UpdateCheckResult {
-        current_version: "0.3.0".to_string(),
-        latest_version: "0.4.0".to_string(),
+        current_version: "0.4.0".to_string(),
+        latest_version: "0.5.0".to_string(),
         update_available: true,
         relation: UpdateRelation::Outdated,
-        release_url: "https://github.com/mriza/asus-fan-setting/releases/tag/v0.4.0".to_string(),
+        release_url: "https://github.com/mriza/asus-fan-setting/releases/tag/v0.5.0".to_string(),
         release_notes: "Performance improvements and bug fixes.".to_string(),
-        asset_name: "asus-fan-setting-v0.4.0-linux-x86_64.tar.gz".to_string(),
+        asset_name: "asus-fan-setting-v0.5.0-linux-x86_64.tar.gz".to_string(),
         published_at: Some("2026-12-30T12:00:00Z".to_string()),
     }
 }
@@ -217,7 +217,7 @@ fn update_modal_state_never_starts_update_before_confirm() {
     state = next;
     assert!(matches!(
         state,
-        UpdateModalState::Updating { ref target_version } if target_version == "0.4.0"
+        UpdateModalState::Updating { ref target_version } if target_version == "0.5.0"
     ));
     match action {
         UpdateAction::RunSelfUpdate(args) => {
@@ -237,9 +237,9 @@ fn update_modal_state_never_starts_update_before_confirm() {
     let mut up_to_date = sample_update_info();
     up_to_date.update_available = false;
     up_to_date.relation = UpdateRelation::UpToDate;
-    up_to_date.latest_version = "0.3.0".to_string();
+    up_to_date.latest_version = "0.4.0".to_string();
     let (next, _) = UpdateModalState::Checking.transition(UpdateEvent::CheckSucceeded(up_to_date));
-    assert!(matches!(next, UpdateModalState::UpToDate { current } if current == "0.3.0"));
+    assert!(matches!(next, UpdateModalState::UpToDate { current } if current == "0.4.0"));
 
     let mut ahead = sample_update_info();
     ahead.update_available = false;

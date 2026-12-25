@@ -1,8 +1,8 @@
 # command: cargo run --quiet -p asus-fan-core --example check_properties -- --property system-liveness
 # mutation: sync-skips-when-initialized (crates/asus-fan-core/src/controller.rs)
-# output_sha256: 7ee8367d3c522c49
+# output_sha256: f0b27b43577b02bb
 
-FAIL [system-liveness] (12 issues):
+FAIL [system-liveness] (18 issues):
   - Liveness failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("auto"), system_power_mode: "balanced", hwmon_enable: 2, applied_profile: "factory" } did not converge via sync
   - Liveness failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("auto"), system_power_mode: "performance", hwmon_enable: 2, applied_profile: "factory" } did not converge via sync
   - Liveness failed: ModelState { initialized: true, factory_exists: true, user_mode: Some("auto"), system_power_mode: "quiet", hwmon_enable: 2, applied_profile: "factory" } did not converge via sync

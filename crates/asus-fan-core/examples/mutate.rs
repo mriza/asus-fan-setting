@@ -17,7 +17,7 @@ resolver = "2"
 members = ["crates/asus-fan-core"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 "#;
@@ -44,8 +44,24 @@ const MUTATIONS: &[MutationSpec] = &[
         defect_id: "drop-auto-user-mode",
         property_id: "transition-coverage",
         rel_file: "crates/asus-fan-core/src/power_mode.rs",
-        target: r#"pub const USER_MODES: [&str; 5] = ["factory", "auto", "quiet", "balanced", "performance"];"#,
-        replacement: r#"pub const USER_MODES: [&str; 5] = ["factory", "quiet", "quiet", "balanced", "performance"];"#,
+        target: r#"pub const USER_MODES: [&str; 7] = [
+    "factory",
+    "auto",
+    "quiet",
+    "balanced",
+    "performance",
+    "user1",
+    "user2",
+];"#,
+        replacement: r#"pub const USER_MODES: [&str; 7] = [
+    "factory",
+    "quiet",
+    "quiet",
+    "balanced",
+    "performance",
+    "user1",
+    "user2",
+];"#,
         save_red: true,
     },
     MutationSpec {
@@ -59,16 +75,19 @@ const MUTATIONS: &[MutationSpec] = &[
             ));
         }"#,
         replacement: r#"        if self.state_store.is_initialized() {
-            return Ok(ActionPayload {
-                ok: true,
-                action: "setup".to_string(),
-                status: None,
-                mode: Some("factory".to_string()),
-                system_power_mode: None,
-                effective_profile: Some("factory".to_string()),
-                hwmon_path: None,
-                dry_run: self.dry_run,
-            });
+            return Ok((
+                ActionPayload {
+                    ok: true,
+                    action: "setup".to_string(),
+                    status: None,
+                    mode: Some("factory".to_string()),
+                    system_power_mode: None,
+                    effective_profile: Some("factory".to_string()),
+                    hwmon_path: None,
+                    dry_run: self.dry_run,
+                },
+                0,
+            ));
         }"#,
         save_red: true,
     },
@@ -104,6 +123,14 @@ const MUTATIONS: &[MutationSpec] = &[
                 .max(interpolate_pwm(factory_curve, t)?)
                 .min(255);"#,
         replacement: "            let lifted = pct_to_pwm(pct)?.min(255);",
+        save_red: false,
+    },
+    MutationSpec {
+        defect_id: "factory-floor-validation-bypassed",
+        property_id: "core-invariants",
+        rel_file: "crates/asus-fan-core/src/curves.rs",
+        target: "        if p < floor {",
+        replacement: "        if false && p < floor {",
         save_red: false,
     },
     MutationSpec {
@@ -195,7 +222,7 @@ const LEDGER_ROWS: &[LedgerRow] = &[
             "crates/asus-fan-core/src/controller.rs",
             "crates/asus-fan-core/src/power_mode.rs",
         ],
-        description: "All 5 user modes, invalid inputs, setup, sync, reset, and 3 system power mode switches are exercised",
+        description: "All 7 user modes, invalid inputs, setup, sync, reset, and 3 system power mode switches are exercised",
     },
     LedgerRow {
         id: "strict-preconditions",
@@ -230,7 +257,7 @@ const LEDGER_ROWS: &[LedgerRow] = &[
             "crates/asus-fan-core/src/state.rs",
             "crates/asus-fan-core/src/updater.rs",
         ],
-        description: "System power mode stays read-only, KDE power-saver maps to quiet, 1/2/3-fan custom curves >= factory, factory_default.json immutable, updater enforces HTTPS/host allowlist and SHA-256 gate",
+        description: "System power mode stays read-only, KDE power-saver maps to quiet, 1/2/3-fan custom curves >= factory, strict factory-floor validation rejects below-factory curves, EventLog caps at 300 and skips dry_run writes, factory_default.json immutable, updater enforces HTTPS/host allowlist and SHA-256 gate",
     },
     LedgerRow {
         id: "system-liveness",
@@ -243,6 +270,7 @@ const LEDGER_ROWS: &[LedgerRow] = &[
 
 const CORE_ADAPTER_FILES: &[&str] = &[
     "crates/asus-fan-core/src/error.rs",
+    "crates/asus-fan-core/src/event_log.rs",
     "crates/asus-fan-core/src/lib.rs",
     "crates/asus-fan-core/src/sensors.rs",
     "crates/asus-fan-core/src/watcher.rs",
@@ -252,8 +280,13 @@ const CORE_ADAPTER_FILES: &[&str] = &[
 
 const GUI_WAIVER_FILES: &[&str] = &[
     "crates/asusfangui/src/app.rs",
+    "crates/asusfangui/src/curve_editor.rs",
     "crates/asusfangui/src/lib.rs",
+    "crates/asusfangui/src/logs_model.rs",
+    "crates/asusfangui/src/logs_view.rs",
     "crates/asusfangui/src/main.rs",
+    "crates/asusfangui/src/settings_store.rs",
+    "crates/asusfangui/src/settings_view.rs",
     "crates/asusfangui/src/update_modal.rs",
     "crates/asusfangui/src/views.rs",
     "desktop/asusfangui.desktop.in",
@@ -487,12 +520,12 @@ fn write_ledger(root: &Path, ledger_path: &Path) -> io::Result<()> {
     }
 
     lines.push(format!(
-        "core-io-cli-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test --workspace\t-\tSensor I/O, D-Bus watcher, error types, and CLI privilege guards verified by unit/integration tests; no BFS state-machine logic",
+        "core-io-cli-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test --workspace\t-\tSensor I/O, bounded event log, D-Bus watcher, error types, and CLI privilege guards verified by unit/integration tests; no BFS state-machine logic",
         CORE_ADAPTER_FILES.join(","),
         sha256_files(root, CORE_ADAPTER_FILES)?
     ));
     lines.push(format!(
-        "gui-layout-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test -p asusfangui\t-\tGPUI widget layout, update modal, and desktop entry template verified by state tests; no core curve/state logic",
+        "gui-layout-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test -p asusfangui\t-\tGPUI widget layout, settings/curve editor, logs viewer, update modal, and desktop entry template verified by state tests; no core curve/state logic",
         GUI_WAIVER_FILES.join(","),
         sha256_files(root, GUI_WAIVER_FILES)?
     ));

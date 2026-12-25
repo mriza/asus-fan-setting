@@ -1,8 +1,8 @@
 # command: cargo run --quiet -p asus-fan-core --example check_properties -- --property core-invariants
 # mutation: kde-power-saver-mapped-to-balanced (crates/asus-fan-core/src/power_mode.rs)
-# output_sha256: 87c6831b1478de5d
+# output_sha256: 79f603cf4ea7ce40
 
-FAIL [core-invariants] (44 issues):
+FAIL [core-invariants] (72 issues):
   - normalize_power_mode("Power Save") returned "balanced", expected "quiet"
   - normalize_power_mode("power-saver") returned "balanced", expected "quiet"
   - normalize_power_mode("powersave") returned "balanced", expected "quiet"
