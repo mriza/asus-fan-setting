@@ -2,11 +2,11 @@
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -19,6 +19,10 @@ use asus_fan_core::updater::{check_latest_release, SelfUpdateResult};
 use asus_fan_core::APP_VERSION;
 use gpui::{Context, FocusHandle, Image, ImageFormat};
 
+use crate::settings_store::{
+    load_settings, resolve_settings_path, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
+    MIN_POLL_INTERVAL_SECS,
+};
 use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
 
 pub const WINDOW_TITLE: &str = "ASUS Fan Curve Switcher";
@@ -26,11 +30,67 @@ pub const WINDOW_WIDTH_PX: f32 = 500.0;
 pub const WINDOW_MIN_HEIGHT_PX: f32 = 340.0;
 pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 760.0;
 const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 const BUNDLED_ICON_PNG: &[u8] = include_bytes!("../../../assets/asus-rog.png");
+
+/// Top-level 3-mode radio selection for the compact main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainModeChoice {
+    Factory,
+    Auto,
+    Manual,
+}
+
+/// Ordered manual profile options for the Manual mode dropdown.
+pub const MANUAL_PROFILE_OPTIONS: [(&str, &str); 5] = [
+    ("quiet", "Quiet"),
+    ("balanced", "Balanced"),
+    ("performance", "Performance"),
+    ("user1", "User 1 (Custom)"),
+    ("user2", "User 2 (Custom)"),
+];
+
+fn normalize_manual_profile(profile: &str) -> String {
+    if MANUAL_PROFILE_OPTIONS.iter().any(|(id, _)| *id == profile) {
+        profile.to_string()
+    } else {
+        "balanced".to_string()
+    }
+}
+
+/// Map a backend `user_mode` string into the 3-mode radio choice plus selected manual profile.
+pub fn split_user_mode(user_mode: Option<&str>, current_manual: &str) -> (MainModeChoice, String) {
+    match user_mode {
+        Some("auto") => (MainModeChoice::Auto, normalize_manual_profile(current_manual)),
+        Some(mode) if MANUAL_PROFILE_OPTIONS.iter().any(|(id, _)| *id == mode) => {
+            (MainModeChoice::Manual, mode.to_string())
+        }
+        _ => (
+            MainModeChoice::Factory,
+            normalize_manual_profile(current_manual),
+        ),
+    }
+}
+
+/// Resolve the CLI mode string passed to `asusfanctl set-mode`.
+pub fn effective_cli_mode(choice: MainModeChoice, manual_profile: &str) -> String {
+    match choice {
+        MainModeChoice::Factory => "factory".to_string(),
+        MainModeChoice::Auto => "auto".to_string(),
+        MainModeChoice::Manual => normalize_manual_profile(manual_profile),
+    }
+}
+
+/// Human-readable label for a manual profile identifier.
+pub fn manual_profile_label(id: &str) -> &'static str {
+    MANUAL_PROFILE_OPTIONS
+        .iter()
+        .find(|(opt_id, _)| *opt_id == id)
+        .map(|(_, label)| *label)
+        .unwrap_or("Balanced")
+}
 
 /// Ordered list of the 5 user modes and their literal GPUI labels.
 pub const MODE_OPTIONS: [(&str, &str); 5] = [
@@ -258,16 +318,7 @@ fn spawn_detached_self() -> Result<(), io::Error> {
     cmd.spawn().map(|_| ())
 }
 
-fn run_privileged_cmd(args: &[&str]) -> Result<String, String> {
-    let cmd_vec = build_privileged_cmd(args);
-    let output = Command::new(&cmd_vec[0])
-        .args(&cmd_vec[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|err| format!("Failed to launch {}: {err}", cmd_vec.join(" ")))?;
-
+fn format_output_result(output: std::process::Output) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
@@ -283,6 +334,53 @@ fn run_privileged_cmd(args: &[&str]) -> Result<String, String> {
         format!("exit status {}", output.status)
     };
     Err(detail)
+}
+
+fn run_privileged_cmd(args: &[&str]) -> Result<String, String> {
+    let cmd_vec = build_privileged_cmd(args);
+    let output = Command::new(&cmd_vec[0])
+        .args(&cmd_vec[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| format!("Failed to launch {}: {err}", cmd_vec.join(" ")))?;
+
+    format_output_result(output)
+}
+
+/// Run a privileged `asusfanctl` subcommand, feeding `stdin_payload` and closing stdin.
+pub fn run_privileged_cmd_with_stdin(
+    args: &[&str],
+    stdin_payload: &[u8],
+) -> Result<String, String> {
+    let cmd_vec = build_privileged_cmd(args);
+    let mut child = Command::new(&cmd_vec[0])
+        .args(&cmd_vec[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("Failed to launch {}: {err}", cmd_vec.join(" ")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(err) = stdin.write_all(stdin_payload) {
+            if err.kind() != io::ErrorKind::BrokenPipe {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "Failed to write stdin for {}: {err}",
+                    cmd_vec.join(" ")
+                ));
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("Failed waiting for {}: {err}", cmd_vec.join(" ")))?;
+
+    format_output_result(output)
 }
 
 fn create_controller() -> FanController {
@@ -315,6 +413,7 @@ pub struct FanSwitcherApp {
     pub update_modal: UpdateModalState,
     pub app_icon: Arc<Image>,
     pub focus_handle: FocusHandle,
+    pub poll_interval_secs: Arc<AtomicU64>,
     stop_poll: Arc<AtomicBool>,
     _poll_thread: Option<JoinHandle<()>>,
 }
@@ -333,6 +432,12 @@ impl FanSwitcherApp {
             .user_mode
             .clone()
             .unwrap_or_else(|| "factory".to_string());
+        let initial_poll_secs = resolve_settings_path()
+            .map(|path| load_settings(&path).poll_interval_secs)
+            .unwrap_or(DEFAULT_POLL_INTERVAL_SECS)
+            .clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS);
+        let poll_interval_secs = Arc::new(AtomicU64::new(initial_poll_secs));
+        let poll_secs_for_thread = Arc::clone(&poll_interval_secs);
 
         let stop_poll = Arc::new(AtomicBool::new(false));
         let stop_for_thread = Arc::clone(&stop_poll);
@@ -344,9 +449,17 @@ impl FanSwitcherApp {
                 let poller = create_controller();
                 while !stop_for_thread.load(Ordering::Relaxed) {
                     let mut waited = Duration::ZERO;
-                    while waited < POLL_INTERVAL {
+                    loop {
                         if stop_for_thread.load(Ordering::Relaxed) {
                             return;
+                        }
+                        let target = Duration::from_secs(
+                            poll_secs_for_thread
+                                .load(Ordering::Relaxed)
+                                .clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS),
+                        );
+                        if waited >= target {
+                            break;
                         }
                         thread::sleep(POLL_SLEEP_SLICE);
                         waited += POLL_SLEEP_SLICE;
@@ -403,9 +516,18 @@ impl FanSwitcherApp {
             update_modal: UpdateModalState::Hidden,
             app_icon,
             focus_handle,
+            poll_interval_secs,
             stop_poll,
             _poll_thread: poll_thread,
         }
+    }
+
+    /// Update the live telemetry polling interval (clamped to `1..=30` seconds).
+    pub fn set_poll_interval_secs(&self, secs: u64) {
+        self.poll_interval_secs.store(
+            secs.clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS),
+            Ordering::Relaxed,
+        );
     }
 
     fn apply_telemetry(&mut self, fresh: StatusPayload) {

@@ -1,12 +1,26 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use asus_fan_core::controller::{CurvePointJson, StatusPayload};
+use asus_fan_core::event_log::{LogEntry, LogLevel};
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
 use asusfangui::app::{
     build_curve_preview_rows, build_privileged_cmd, build_privileged_cmd_with_override,
-    channel_header, format_gpu_temp, MODE_OPTIONS, WINDOW_INITIAL_HEIGHT_PX, WINDOW_MIN_HEIGHT_PX,
-    WINDOW_WIDTH_PX,
+    channel_header, effective_cli_mode, format_gpu_temp, manual_profile_label, split_user_mode,
+    MainModeChoice, MANUAL_PROFILE_OPTIONS, MODE_OPTIONS, WINDOW_INITIAL_HEIGHT_PX,
+    WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
+};
+use asusfangui::curve_editor::CurveEditorDraft;
+use asusfangui::logs_model::{
+    filter_entries, format_timestamp_short, latest_alert_level, LogFilter,
+};
+use asusfangui::settings_store::{
+    load_settings, save_settings, GuiSettings, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
+    MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
 };
 use asusfangui::update_modal::{
     truncate_release_notes, UpdateAction, UpdateEvent, UpdateModalState,
@@ -281,4 +295,277 @@ fn build_privileged_cmd_uses_sudo_n_and_respects_override() {
     assert_eq!(cmd[0], "sudo");
     assert_eq!(cmd[1], "-n");
     assert_eq!(cmd.last().map(String::as_str), Some("reset"));
+}
+
+struct TempTestDir(PathBuf);
+
+impl TempTestDir {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "asusfangui-test-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self(path)
+    }
+
+    fn path(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_entry(timestamp: &str, level: LogLevel, action: &str, message: &str) -> LogEntry {
+    LogEntry {
+        timestamp: timestamp.to_string(),
+        level,
+        source: "cli".to_string(),
+        action: action.to_string(),
+        message: message.to_string(),
+    }
+}
+
+#[test]
+fn settings_store_default_clamp_and_atomic_roundtrip() {
+    assert_eq!(DEFAULT_POLL_INTERVAL_SECS, 2);
+    assert_eq!(MIN_POLL_INTERVAL_SECS, 1);
+    assert_eq!(MAX_POLL_INTERVAL_SECS, 30);
+    assert_eq!(POLL_PRESETS, [1, 2, 3, 5, 10]);
+
+    let tmp = TempTestDir::new("settings");
+    let path = tmp.path().join("nested").join("settings.json");
+
+    // Missing file defaults to 2s.
+    let missing = load_settings(&path);
+    assert_eq!(missing.poll_interval_secs, 2);
+    assert_eq!(missing.version, 1);
+
+    // Corrupt JSON defaults to 2s.
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(&path, "{not-valid-json").expect("write corrupt");
+    assert_eq!(load_settings(&path).poll_interval_secs, 2);
+
+    // Low and high values clamp to 1..=30 on load.
+    fs::write(&path, r#"{"version":1,"poll_interval_secs":0}"#).expect("write zero");
+    assert_eq!(load_settings(&path).poll_interval_secs, 1);
+
+    fs::write(&path, r#"{"version":1,"poll_interval_secs":99}"#).expect("write high");
+    assert_eq!(load_settings(&path).poll_interval_secs, 30);
+
+    // Save clamps out-of-range values as well.
+    save_settings(
+        &path,
+        &GuiSettings {
+            version: 1,
+            poll_interval_secs: 0,
+        },
+    )
+    .expect("save clamped low");
+    assert_eq!(load_settings(&path).poll_interval_secs, 1);
+
+    // Roundtrip valid value and verify file mode 0644.
+    let settings = GuiSettings {
+        version: 1,
+        poll_interval_secs: 5,
+    };
+    save_settings(&path, &settings).expect("save valid");
+    assert_eq!(load_settings(&path), settings);
+
+    let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+}
+
+fn pt(temp_c: i32, pwm: i32, pct: i32) -> CurvePointJson {
+    CurvePointJson { temp_c, pwm, pct }
+}
+
+#[test]
+fn curve_editor_ceiling_clamps_hot_factory_and_validates_floor() {
+    let factory_pts = vec![
+        pt(30, 0, 0),
+        pt(40, 51, 20),
+        pt(50, 128, 50),
+        pt(58, 195, 76),
+        pt(65, 217, 85),
+        pt(72, 230, 90),
+        pt(80, 242, 95),
+        pt(88, 255, 100),
+    ];
+    // Raw rounded pct for pwm=195 is 76 (pct_to_pwm(76)=194 < 195).
+    // CurveEditorDraft must ceiling-clamp to 77 (pct_to_pwm(77)=196 >= 195).
+    let user1_pts = factory_pts.clone();
+    let balanced_pts = vec![
+        pt(30, 51, 20),
+        pt(40, 77, 30),
+        pt(50, 128, 50),
+        pt(58, 195, 76),
+        pt(65, 230, 90),
+        pt(72, 242, 95),
+        pt(80, 255, 100),
+        pt(88, 255, 100),
+    ];
+
+    let mut curves = BTreeMap::new();
+    curves.insert(
+        "factory".to_string(),
+        BTreeMap::from([("pwm1".to_string(), factory_pts)]),
+    );
+    curves.insert(
+        "user1".to_string(),
+        BTreeMap::from([("pwm1".to_string(), user1_pts)]),
+    );
+    curves.insert(
+        "balanced".to_string(),
+        BTreeMap::from([("pwm1".to_string(), balanced_pts)]),
+    );
+
+    let mut status = make_status(&["pwm1"], "balanced");
+    status.user_mode = Some("user1".to_string());
+    status.curves = Some(curves);
+
+    let mut draft = CurveEditorDraft::from_status("user1", &status).expect("draft");
+    assert_eq!(draft.channels(), &["pwm1".to_string()]);
+    assert_eq!(draft.factory_floor_pct("pwm1", 3), Some(77));
+    assert_eq!(draft.points("pwm1").expect("pts")[3], (58, 77));
+    assert!(!draft.has_any_violation());
+    assert!(draft.to_pwm_curves(&status).is_ok());
+
+    // Negative step_pct stops at max(prev_pct, factory_floor_pct).
+    draft.step_pct("pwm1", 3, -20);
+    assert_eq!(draft.points("pwm1").expect("pts")[3].1, 77);
+
+    // Step temp respects monotonic neighbors (idx 2 cannot go below 40 or above 58).
+    draft.step_temp("pwm1", 2, -30);
+    assert_eq!(draft.points("pwm1").expect("pts")[2].0, 40);
+    draft.step_temp("pwm1", 2, 50);
+    assert_eq!(draft.points("pwm1").expect("pts")[2].0, 58);
+
+    // At temp 58, factory floor is 77% while pct is still 50%: must flag violation.
+    assert!(draft.row_violation("pwm1", 2).is_some());
+    assert!(draft.has_any_violation());
+    assert!(draft.to_pwm_curves(&status).is_err());
+
+    // Reset from builtin restores ceiling-clamped seed cleanly.
+    assert!(draft.reset_from_builtin("balanced", &status));
+    assert_eq!(draft.points("pwm1").expect("pts")[0], (30, 20));
+    assert_eq!(draft.points("pwm1").expect("pts")[3], (58, 77));
+    assert!(!draft.has_any_violation());
+    assert!(draft.to_pwm_curves(&status).is_ok());
+
+    // Unknown builtin returns false without corrupting draft.
+    assert!(!draft.reset_from_builtin("nonexistent", &status));
+    assert_eq!(draft.points("pwm1").expect("pts")[3], (58, 77));
+
+    // Positive step_pct clamps to next neighbor (and 100 for last point).
+    draft.step_pct("pwm1", 0, 50);
+    assert_eq!(draft.points("pwm1").expect("pts")[0].1, 30);
+    draft.step_pct("pwm1", 7, 50);
+    assert_eq!(draft.points("pwm1").expect("pts")[7].1, 100);
+}
+
+#[test]
+fn logs_model_filters_alert_badge_and_timestamp() {
+    let entries = vec![
+        make_entry(
+            "2026-12-25T12:40:12.123456+00:00",
+            LogLevel::Error,
+            "sync",
+            "hwmon write failed",
+        ),
+        make_entry(
+            "2026-12-25T12:39:00+00:00",
+            LogLevel::Warn,
+            "watch",
+            "dbus exited",
+        ),
+        make_entry(
+            "2026-12-25T12:38:00+00:00",
+            LogLevel::Info,
+            "set-mode",
+            "applied balanced",
+        ),
+        make_entry(
+            "2026-12-25T12:37:00+00:00",
+            LogLevel::Info,
+            "self-update",
+            "updated",
+        ),
+        make_entry(
+            "2026-12-25T12:36:00+00:00",
+            LogLevel::Info,
+            "save-profile",
+            "saved user1",
+        ),
+    ];
+
+    assert_eq!(filter_entries(&entries, LogFilter::All).len(), 5);
+
+    let alerts = filter_entries(&entries, LogFilter::WarningsAndErrors);
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(alerts[0].level, LogLevel::Error);
+    assert_eq!(alerts[1].level, LogLevel::Warn);
+
+    let changes = filter_entries(&entries, LogFilter::ProfileChanges);
+    let change_actions: Vec<&str> = changes.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(change_actions, vec!["sync", "set-mode", "save-profile"]);
+
+    assert_eq!(latest_alert_level(&[]), None);
+    assert_eq!(latest_alert_level(&entries[2..]), None);
+    assert_eq!(latest_alert_level(&entries[1..]), Some(LogLevel::Warn));
+    assert_eq!(latest_alert_level(&entries), Some(LogLevel::Error));
+
+    assert_eq!(
+        format_timestamp_short("2026-12-25T12:40:12.123456+00:00"),
+        "2026-12-25 12:40:12"
+    );
+    assert_eq!(format_timestamp_short("not-a-timestamp"), "not-a-timestamp");
+}
+
+#[test]
+fn three_mode_mapping_roundtrips_all_seven_modes() {
+    assert_eq!(MANUAL_PROFILE_OPTIONS.len(), 5);
+    assert_eq!(manual_profile_label("quiet"), "Quiet");
+    assert_eq!(manual_profile_label("balanced"), "Balanced");
+    assert_eq!(manual_profile_label("performance"), "Performance");
+    assert_eq!(manual_profile_label("user1"), "User 1 (Custom)");
+    assert_eq!(manual_profile_label("user2"), "User 2 (Custom)");
+
+    let cases = [
+        ("factory", MainModeChoice::Factory, "balanced"),
+        ("auto", MainModeChoice::Auto, "balanced"),
+        ("quiet", MainModeChoice::Manual, "quiet"),
+        ("balanced", MainModeChoice::Manual, "balanced"),
+        ("performance", MainModeChoice::Manual, "performance"),
+        ("user1", MainModeChoice::Manual, "user1"),
+        ("user2", MainModeChoice::Manual, "user2"),
+    ];
+
+    for (mode, expected_choice, expected_manual) in cases {
+        let (choice, manual) = split_user_mode(Some(mode), "balanced");
+        assert_eq!(choice, expected_choice, "mode={mode}");
+        assert_eq!(manual, expected_manual, "mode={mode}");
+        assert_eq!(effective_cli_mode(choice, &manual), mode);
+    }
+
+    assert_eq!(
+        split_user_mode(None, "user1"),
+        (MainModeChoice::Factory, "user1".to_string())
+    );
+    assert_eq!(
+        split_user_mode(Some("auto"), "user2"),
+        (MainModeChoice::Auto, "user2".to_string())
+    );
+    assert_eq!(
+        split_user_mode(Some("unknown"), "invalid"),
+        (MainModeChoice::Factory, "balanced".to_string())
+    );
 }
