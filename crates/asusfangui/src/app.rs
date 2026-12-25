@@ -1,0 +1,797 @@
+//! Application state, pure view-model helpers, telemetry polling, and privileged command dispatch.
+
+use std::env;
+use std::fs;
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use asus_fan_core::controller::{FanController, StatusPayload};
+use asus_fan_core::power_mode::resolve_target_profile;
+use asus_fan_core::sensors::Temperatures;
+use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
+use asus_fan_core::updater::{check_latest_release, SelfUpdateResult};
+use asus_fan_core::APP_VERSION;
+use gpui::{Context, FocusHandle, Image, ImageFormat};
+
+use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
+
+pub const WINDOW_TITLE: &str = "ASUS Fan Curve Switcher";
+pub const WINDOW_WIDTH_PX: f32 = 500.0;
+pub const WINDOW_MIN_HEIGHT_PX: f32 = 340.0;
+pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 580.0;
+pub const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
+pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);
+const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+const BUNDLED_ICON_PNG: &[u8] = include_bytes!("../../../assets/asus-rog.png");
+
+/// Ordered list of the 5 user modes and their literal GPUI labels.
+pub const MODE_OPTIONS: [(&str, &str); 5] = [
+    ("factory", "Factory Default — Original hardware fan curve"),
+    (
+        "auto",
+        "Auto — Follow system Power Mode (Power Save → Quiet)",
+    ),
+    ("quiet", "Quiet — Manual lock (low noise)"),
+    ("balanced", "Balanced — Manual lock (cool & smooth)"),
+    ("performance", "Performance — Manual lock (maximum cooling)"),
+];
+
+/// Return the display label for a user mode id.
+pub fn mode_label(mode: &str) -> &'static str {
+    MODE_OPTIONS
+        .iter()
+        .find(|(id, _)| *id == mode)
+        .map(|(_, label)| *label)
+        .unwrap_or(MODE_OPTIONS[0].1)
+}
+
+/// Format GPU temperatures cleanly, preserving battery-safe sleeping state copy.
+pub fn format_gpu_temp(temps: &Temperatures) -> String {
+    match (temps.dgpu_c, temps.igpu_c, temps.dgpu_state.as_str()) {
+        (Some(dgpu), Some(igpu), _) => format!("{dgpu:.1}°C (dGPU) · iGPU {igpu:.1}°C"),
+        (Some(dgpu), None, _) => format!("{dgpu:.1}°C (dGPU)"),
+        (None, Some(igpu), "suspended") => format!("Sleeping (iGPU {igpu:.1}°C)"),
+        (None, None, "suspended") => "Sleeping".to_string(),
+        (None, Some(igpu), _) => format!("{igpu:.1}°C (iGPU)"),
+        (None, None, _) => "N/A".to_string(),
+    }
+}
+
+/// Short human-readable label for a fan channel name.
+pub fn channel_short_label(channel: &str) -> String {
+    match channel {
+        "pwm1" => "CPU".to_string(),
+        "pwm2" => "GPU".to_string(),
+        "pwm3" => "Mid".to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// Column header for a fan channel in the curve preview table.
+pub fn channel_header(channel: &str) -> String {
+    format!("{} ({channel})", channel_short_label(channel))
+}
+
+/// Build the title, column headers, and cell rows for the curve preview table.
+pub fn build_curve_preview_rows(
+    status: &StatusPayload,
+    selected_mode: &str,
+) -> (String, Vec<String>, Vec<Vec<String>>) {
+    let profile_name = resolve_target_profile(selected_mode, &status.system_power_mode)
+        .unwrap_or_else(|_| "factory".to_string());
+
+    let Some(curves) = status.curves.as_ref() else {
+        return (
+            format!("Curve Preview — {profile_name}:"),
+            Vec::new(),
+            Vec::new(),
+        );
+    };
+    let Some(profile_curves) = curves.get(&profile_name) else {
+        return (
+            format!("Curve Preview — {profile_name}:"),
+            Vec::new(),
+            Vec::new(),
+        );
+    };
+
+    let channels: Vec<String> = if !status.channels.is_empty() {
+        status.channels.clone()
+    } else {
+        profile_curves.keys().cloned().collect()
+    };
+    if channels.is_empty() {
+        return (
+            format!("Curve Preview — {profile_name}:"),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+
+    let summary = channels
+        .iter()
+        .map(|ch| channel_short_label(ch))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let title = format!("Curve Preview — {profile_name} ({summary}):");
+
+    let mut headers = Vec::with_capacity(channels.len() + 1);
+    headers.push("Temp".to_string());
+    for ch in &channels {
+        headers.push(channel_header(ch));
+    }
+
+    let channel_lists: Vec<&[asus_fan_core::controller::CurvePointJson]> = channels
+        .iter()
+        .map(|ch| profile_curves.get(ch).map(Vec::as_slice).unwrap_or(&[]))
+        .collect();
+
+    let row_count = channel_lists
+        .iter()
+        .map(|list| list.len())
+        .min()
+        .unwrap_or(0)
+        .min(8);
+
+    let mut rows = Vec::with_capacity(row_count);
+    for idx in 0..row_count {
+        let mut row = Vec::with_capacity(channels.len() + 1);
+        row.push(format!("{}°C", channel_lists[0][idx].temp_c));
+        for list in &channel_lists {
+            row.push(format!("{}%", list[idx].pct));
+        }
+        rows.push(row);
+    }
+
+    (title, headers, rows)
+}
+
+fn split_command_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+
+    for ch in raw.chars() {
+        if escape {
+            current.push(ch);
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => escape = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Build the `sudo -n` command vector with an explicit `ASUS_FAN_CTL_CMD` override value.
+pub fn build_privileged_cmd_with_override(args: &[&str], override_cmd: Option<&str>) -> Vec<String> {
+    let base_cmd = override_cmd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(split_command_tokens)
+        .filter(|tokens| !tokens.is_empty())
+        .unwrap_or_else(|| vec![DEFAULT_CTL_BIN.to_string()]);
+
+    let mut cmd = Vec::with_capacity(2 + base_cmd.len() + args.len());
+    cmd.push("sudo".to_string());
+    cmd.push("-n".to_string());
+    cmd.extend(base_cmd);
+    cmd.extend(args.iter().map(|s| s.to_string()));
+    cmd
+}
+
+/// Build the `sudo -n` command vector, honoring `ASUS_FAN_CTL_CMD` when set.
+pub fn build_privileged_cmd(args: &[&str]) -> Vec<String> {
+    let override_cmd = env::var("ASUS_FAN_CTL_CMD").ok();
+    build_privileged_cmd_with_override(args, override_cmd.as_deref())
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+fn installed_gui_path() -> Option<PathBuf> {
+    user_home_dir().map(|h| h.join(".local/bin/asusfangui"))
+}
+
+fn installed_icon_path() -> Option<PathBuf> {
+    user_home_dir().map(|h| h.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"))
+}
+
+/// Load the app icon from `~/.local/share/icons/...` or fall back to the embedded PNG.
+pub fn load_app_icon_bytes() -> Vec<u8> {
+    if let Some(path) = installed_icon_path() {
+        if let Ok(bytes) = fs::read(path) {
+            if !bytes.is_empty() {
+                return bytes;
+            }
+        }
+    }
+    BUNDLED_ICON_PNG.to_vec()
+}
+
+/// Spawn `~/.local/bin/asusfangui` detached in a new session (`setsid`) with null stdio.
+pub fn spawn_detached_self() -> Result<(), io::Error> {
+    let target = installed_gui_path()
+        .filter(|p| p.is_file())
+        .or_else(|| env::current_exe().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "could not resolve asusfangui binary path for restart",
+            )
+        })?;
+
+    let mut cmd = Command::new(target);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    // SAFETY: `setsid()` is async-signal-safe and detaches the child into its own session.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    cmd.spawn().map(|_| ())
+}
+
+fn run_privileged_cmd(args: &[&str]) -> Result<String, String> {
+    let cmd_vec = build_privileged_cmd(args);
+    let output = Command::new(&cmd_vec[0])
+        .args(&cmd_vec[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| format!("Failed to launch {}: {err}", cmd_vec.join(" ")))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if output.status.success() {
+        return Ok(stdout);
+    }
+
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("exit status {}", output.status)
+    };
+    Err(detail)
+}
+
+fn create_controller() -> FanController {
+    let state_dir = env::var("ASUS_FAN_STATE_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR));
+    FanController::new(StateStore::new(state_dir), false)
+}
+
+fn format_command_error(prefix: &str, raw: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+        if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
+            return format!("{prefix}: {msg}");
+        }
+    }
+    format!("{prefix}: {raw}")
+}
+
+/// Main GPUI view state for the ASUS Fan Curve Switcher window.
+pub struct FanSwitcherApp {
+    pub status: StatusPayload,
+    pub selected_mode: String,
+    pub feedback: Option<(bool, String)>,
+    pub busy: bool,
+    pub tools_menu_open: bool,
+    pub confirm_reset_open: bool,
+    pub update_modal: UpdateModalState,
+    pub app_icon: Arc<Image>,
+    pub focus_handle: FocusHandle,
+    stop_poll: Arc<AtomicBool>,
+    _poll_thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for FanSwitcherApp {
+    fn drop(&mut self) {
+        self.stop_poll.store(true, Ordering::Relaxed);
+    }
+}
+
+impl FanSwitcherApp {
+    pub fn new(focus_handle: FocusHandle, cx: &mut Context<Self>) -> Self {
+        let controller = create_controller();
+        let initial_status = controller.status(true);
+        let initial_mode = initial_status
+            .user_mode
+            .clone()
+            .unwrap_or_else(|| "factory".to_string());
+
+        let stop_poll = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = Arc::clone(&stop_poll);
+        let (tx, rx) = mpsc::channel::<StatusPayload>();
+
+        let poll_thread = thread::Builder::new()
+            .name("asusfan-telemetry".to_string())
+            .spawn(move || {
+                let poller = create_controller();
+                while !stop_for_thread.load(Ordering::Relaxed) {
+                    let mut waited = Duration::ZERO;
+                    while waited < POLL_INTERVAL {
+                        if stop_for_thread.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(POLL_SLEEP_SLICE);
+                        waited += POLL_SLEEP_SLICE;
+                    }
+                    if stop_for_thread.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let snapshot = poller.status(false);
+                    if tx.send(snapshot).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok();
+
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(CHANNEL_CHECK_INTERVAL)
+                    .await;
+                let mut latest = None;
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(payload) => latest = Some(payload),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(payload) = latest {
+                    let updated = weak.update(cx, |this, cx| {
+                        this.apply_telemetry(payload);
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+                if disconnected {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let app_icon = Arc::new(Image::from_bytes(ImageFormat::Png, load_app_icon_bytes()));
+
+        Self {
+            status: initial_status,
+            selected_mode: initial_mode,
+            feedback: None,
+            busy: false,
+            tools_menu_open: false,
+            confirm_reset_open: false,
+            update_modal: UpdateModalState::Hidden,
+            app_icon,
+            focus_handle,
+            stop_poll,
+            _poll_thread: poll_thread,
+        }
+    }
+
+    fn apply_telemetry(&mut self, fresh: StatusPayload) {
+        self.status.hwmon_path = fresh.hwmon_path;
+        self.status.rpm_hwmon_path = fresh.rpm_hwmon_path;
+        self.status.temp_scale = fresh.temp_scale;
+        self.status.channels = fresh.channels;
+        self.status.fan_rpm = fresh.fan_rpm;
+        self.status.fans = fresh.fans;
+        self.status.enable_states = fresh.enable_states;
+        self.status.temperatures = fresh.temperatures;
+        self.status.system_power_mode = fresh.system_power_mode;
+        self.status.system_power_mode_source = fresh.system_power_mode_source;
+        self.status.effective_profile = fresh.effective_profile;
+        self.status.pwm1_enable = fresh.pwm1_enable;
+        self.status.pwm2_enable = fresh.pwm2_enable;
+        self.status.hwmon_error = fresh.hwmon_error;
+    }
+
+    pub fn toggle_tools_menu(&mut self, cx: &mut Context<Self>) {
+        self.tools_menu_open = !self.tools_menu_open;
+        cx.notify();
+    }
+
+    pub fn close_tools_menu(&mut self, cx: &mut Context<Self>) {
+        if self.tools_menu_open {
+            self.tools_menu_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn select_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if self.selected_mode != mode {
+            self.selected_mode = mode.to_string();
+            cx.notify();
+        }
+    }
+
+    pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        self.tools_menu_open = false;
+        let controller = create_controller();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(controller.status(true));
+        });
+
+        cx.spawn(async move |weak, cx| {
+            let payload = loop {
+                match rx.try_recv() {
+                    Ok(p) => break p,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.selected_mode = payload
+                    .user_mode
+                    .clone()
+                    .unwrap_or_else(|| "factory".to_string());
+                this.status = payload;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn do_setup(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.tools_menu_open = false;
+        self.feedback = Some((false, "Setting up profiles…".to_string()));
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(run_privileged_cmd(&["setup"]));
+        });
+
+        cx.spawn(async move |weak, cx| {
+            let result = loop {
+                match rx.try_recv() {
+                    Ok(r) => break r,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(30))
+                            .await;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => {
+                        this.feedback = Some((
+                            false,
+                            "Setup complete. Factory Default and custom profiles are ready."
+                                .to_string(),
+                        ));
+                        this.refresh_status(cx);
+                    }
+                    Err(err) => {
+                        this.feedback = Some((true, format_command_error("Setup failed", &err)));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_choice(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let mode = self.selected_mode.clone();
+        self.busy = true;
+        self.tools_menu_open = false;
+        self.feedback = Some((false, format!("Applying mode '{mode}'…")));
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(run_privileged_cmd(&["set-mode", &mode]));
+        });
+
+        let applied_mode = self.selected_mode.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = loop {
+                match rx.try_recv() {
+                    Ok(r) => break r,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(30))
+                            .await;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => {
+                        this.feedback = Some((
+                            false,
+                            format!("Mode '{applied_mode}' applied successfully."),
+                        ));
+                        this.refresh_status(cx);
+                    }
+                    Err(err) => {
+                        this.feedback = Some((true, format_command_error("Apply failed", &err)));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_reset_confirm(&mut self, cx: &mut Context<Self>) {
+        if !self.status.initialized || self.busy {
+            return;
+        }
+        self.tools_menu_open = false;
+        self.confirm_reset_open = true;
+        cx.notify();
+    }
+
+    pub fn cancel_reset(&mut self, cx: &mut Context<Self>) {
+        self.confirm_reset_open = false;
+        cx.notify();
+    }
+
+    pub fn confirm_reset(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.confirm_reset_open = false;
+        self.busy = true;
+        self.feedback = Some((false, "Resetting to Factory Default…".to_string()));
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(run_privileged_cmd(&["reset"]));
+        });
+
+        cx.spawn(async move |weak, cx| {
+            let result = loop {
+                match rx.try_recv() {
+                    Ok(r) => break r,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(30))
+                            .await;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => {
+                        this.feedback = Some((
+                            false,
+                            "Reset complete. Fan curves restored to Factory Default.".to_string(),
+                        ));
+                        this.refresh_status(cx);
+                    }
+                    Err(err) => {
+                        this.feedback = Some((true, format_command_error("Reset failed", &err)));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn dispatch_update_event(&mut self, event: UpdateEvent, cx: &mut Context<Self>) {
+        let prev = std::mem::replace(&mut self.update_modal, UpdateModalState::Hidden);
+        let (next, action) = prev.transition(event);
+        self.update_modal = next;
+        cx.notify();
+
+        match action {
+            UpdateAction::None => {}
+            UpdateAction::CheckLatest => {
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let _ = tx.send(check_latest_release(APP_VERSION));
+                });
+
+                cx.spawn(async move |weak, cx| {
+                    let result = loop {
+                        match rx.try_recv() {
+                            Ok(r) => break r,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(40))
+                                    .await;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => return,
+                        }
+                    };
+                    let _ = weak.update(cx, |this, cx| {
+                        let ev = match result {
+                            Ok(info) => UpdateEvent::CheckSucceeded(info),
+                            Err(err) => UpdateEvent::CheckFailed(err.to_string()),
+                        };
+                        this.dispatch_update_event(ev, cx);
+                    });
+                })
+                .detach();
+            }
+            UpdateAction::RunSelfUpdate(args) => {
+                let args_owned: Vec<String> = args.into_iter().map(str::to_string).collect();
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let refs: Vec<&str> = args_owned.iter().map(String::as_str).collect();
+                    let _ = tx.send(run_privileged_cmd(&refs));
+                });
+
+                cx.spawn(async move |weak, cx| {
+                    let result = loop {
+                        match rx.try_recv() {
+                            Ok(r) => break r,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(50))
+                                    .await;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => return,
+                        }
+                    };
+                    let _ = weak.update(cx, |this, cx| match result {
+                        Ok(stdout) => {
+                            let parsed = serde_json::from_str::<SelfUpdateResult>(&stdout);
+                            match parsed {
+                                Ok(res) if res.ok && res.status == "updated" => {
+                                    if let Err(err) = spawn_detached_self() {
+                                        this.dispatch_update_event(
+                                            UpdateEvent::UpdateFailed(format!(
+                                                "Updated to v{}, but failed to relaunch automatically: {err}",
+                                                res.updated_to
+                                            )),
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    this.dispatch_update_event(UpdateEvent::UpdateSucceeded, cx);
+                                    cx.quit();
+                                }
+                                Ok(res) if res.ok && res.status == "up_to_date" => {
+                                    this.update_modal = UpdateModalState::UpToDate {
+                                        current: res.updated_to,
+                                    };
+                                    cx.notify();
+                                }
+                                Ok(res) if res.ok && res.status == "ahead" => {
+                                    this.update_modal = UpdateModalState::Ahead {
+                                        current: res.updated_from,
+                                        latest: res.updated_to,
+                                    };
+                                    cx.notify();
+                                }
+                                Ok(res) => {
+                                    this.dispatch_update_event(
+                                        UpdateEvent::UpdateFailed(format!(
+                                            "Unexpected self-update status: {}",
+                                            res.status
+                                        )),
+                                        cx,
+                                    );
+                                }
+                                Err(err) => {
+                                    this.dispatch_update_event(
+                                        UpdateEvent::UpdateFailed(format!(
+                                            "Invalid self-update response: {err}"
+                                        )),
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let msg = format_command_error("Update failed", &err);
+                            this.dispatch_update_event(UpdateEvent::UpdateFailed(msg), cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    pub fn open_update_check(&mut self, cx: &mut Context<Self>) {
+        self.tools_menu_open = false;
+        self.dispatch_update_event(UpdateEvent::OpenAndCheck, cx);
+    }
+
+    pub fn confirm_update(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_update_event(UpdateEvent::ConfirmUpdate, cx);
+    }
+
+    pub fn retry_update_check(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_update_event(UpdateEvent::Retry, cx);
+    }
+
+    pub fn close_update_modal(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_update_event(UpdateEvent::Close, cx);
+    }
+
+    /// Close overlays first on `Esc`; returns `true` if the window itself should close.
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tools_menu_open {
+            self.tools_menu_open = false;
+            cx.notify();
+            return false;
+        }
+        if self.confirm_reset_open {
+            self.confirm_reset_open = false;
+            cx.notify();
+            return false;
+        }
+        if self.update_modal.is_visible() {
+            self.dispatch_update_event(UpdateEvent::Close, cx);
+            return false;
+        }
+        true
+    }
+}
