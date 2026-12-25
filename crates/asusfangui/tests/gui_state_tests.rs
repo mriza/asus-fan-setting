@@ -247,8 +247,8 @@ fn update_modal_state_never_starts_update_before_confirm() {
 #[test]
 fn window_dimensions_fit_initialized_view() {
     assert_eq!(WINDOW_WIDTH_PX, 500.0);
-    assert!(WINDOW_INITIAL_HEIGHT_PX >= 720.0);
-    assert!(WINDOW_INITIAL_HEIGHT_PX >= WINDOW_MIN_HEIGHT_PX);
+    const { assert!(WINDOW_INITIAL_HEIGHT_PX >= 720.0) };
+    const { assert!(WINDOW_INITIAL_HEIGHT_PX >= WINDOW_MIN_HEIGHT_PX) };
 }
 
 #[test]
