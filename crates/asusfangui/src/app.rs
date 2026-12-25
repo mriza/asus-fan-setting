@@ -352,7 +352,7 @@ fn format_output_result(output: std::process::Output) -> Result<String, String> 
     Err(detail)
 }
 
-fn run_privileged_cmd(args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_privileged_cmd(args: &[&str]) -> Result<String, String> {
     let cmd_vec = build_privileged_cmd(args);
     let output = Command::new(&cmd_vec[0])
         .args(&cmd_vec[1..])

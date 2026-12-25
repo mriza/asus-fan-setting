@@ -1,26 +1,45 @@
-//! Single-instance Settings window (`General` polling interval and `Fan Curves` editor).
+//! Single-instance Settings window (`General` polling interval and `Fan Curves` canvas editor).
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use asus_fan_core::controller::StatusPayload;
+use asus_fan_core::curves::{
+    parse_and_validate_profile_import, ChannelCurves, MAX_IMPORT_FILE_BYTES,
+};
+use asus_fan_core::watcher::{read_watch_service_state, ServiceState};
 use gpui::{
-    div, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight, SharedString, Window,
+    bounds, canvas, div, point, prelude::*, px, quad, rgb, rgba, size, BorderStyle, Context,
+    Corners, Edges, Entity, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathBuilder, PathPromptOptions, SharedString, TextAlign, TextRun, Window,
 };
 
 use crate::app::{
     channel_header, format_command_error, run_privileged_cmd_with_stdin, FanSwitcherApp,
 };
-use crate::curve_editor::CurveEditorDraft;
+use crate::curve_canvas::{
+    compute_plot_rect, data_to_plot, forbidden_floor_polygon, hit_test_point, plot_to_data,
+    PlotRect, PLOT_PAD_LEFT, TEMP_MAX, TEMP_MIN,
+};
+use crate::curve_editor::{
+    factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
+};
 use crate::settings_store::{
     save_settings, GuiSettings, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
 };
 use crate::views::{
     button_primary, button_secondary, CloseWindow, BG_BTN_PRIMARY, BG_CARD, BG_CARD_ALT,
-    BG_ERROR_ROW, BG_HOVER, BG_MENU, BG_ROOT, BORDER_ERROR, BORDER_SUBTLE, TEXT_ACCENT, TEXT_ERROR,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS,
+    BG_ERROR_ROW, BG_HOVER, BG_MENU, BG_ROOT, BG_WARN_BOX, BORDER_ERROR, BORDER_SUBTLE,
+    BORDER_WARN, TEXT_ACCENT, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS,
+    TEXT_WARN,
 };
 
 const PROFILE_PILLS: [(&str, &str); 6] = [
@@ -31,6 +50,18 @@ const PROFILE_PILLS: [(&str, &str); 6] = [
     ("user1", "User 1 ✎"),
     ("user2", "User 2 ✎"),
 ];
+
+const CANVAS_HEIGHT_PX: f32 = 250.0;
+const Y_GRID_TICKS: [i32; 5] = [0, 25, 50, 75, 100];
+const X_GRID_TICKS: [i32; 6] = [0, 20, 40, 60, 80, 100];
+
+const COLOR_FORBIDDEN_FILL: u32 = 0xb91c1c2e;
+const COLOR_FACTORY_DASH: u32 = 0xf87171b3;
+const COLOR_ACTIVE_FILL: u32 = 0x2563eb33;
+const COLOR_FACTORY_FILL: u32 = 0x8e96a424;
+const COLOR_CROSSHAIR_ACTIVE: u32 = 0x60a5fa55;
+const COLOR_CROSSHAIR_FACTORY: u32 = 0x8e96a455;
+const COLOR_GRIDLINE: u32 = 0x32384699;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -62,6 +93,53 @@ fn default_seed_for_editable(profile: &str) -> &'static str {
     }
 }
 
+fn resolve_default_dialog_dir() -> PathBuf {
+    env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn extract_factory_channel_curves(
+    status: &StatusPayload,
+) -> Result<(Vec<String>, ChannelCurves), String> {
+    let factory_map = status
+        .curves
+        .as_ref()
+        .and_then(|c| c.get("factory"))
+        .ok_or_else(|| "Factory Default curve is not available.".to_string())?;
+    let channels: Vec<String> = if !status.channels.is_empty() {
+        status.channels.clone()
+    } else {
+        factory_map.keys().cloned().collect()
+    };
+    if channels.is_empty() {
+        return Err("No fan channels available.".to_string());
+    }
+    let mut factory_curves = ChannelCurves::new();
+    for ch in &channels {
+        let raw = factory_map
+            .get(ch)
+            .ok_or_else(|| format!("Missing Factory Default curve for {ch}."))?;
+        factory_curves.insert(
+            ch.clone(),
+            raw.iter().map(|pt| (pt.temp_c, pt.pwm)).collect(),
+        );
+    }
+    Ok((channels, factory_curves))
+}
+
+fn service_state_badge(state: Option<ServiceState>) -> (&'static str, u32, u32, u32) {
+    match state {
+        Some(ServiceState::Active) => ("Active", TEXT_SUCCESS, BG_MENU, BORDER_SUBTLE),
+        Some(ServiceState::Inactive) => ("Inactive", TEXT_MUTED, BG_MENU, BORDER_SUBTLE),
+        Some(ServiceState::Failed) => ("Failed", TEXT_ERROR, BG_ERROR_ROW, BORDER_ERROR),
+        Some(ServiceState::Unknown) => ("Unknown", TEXT_WARN, BG_WARN_BOX, BORDER_WARN),
+        None => ("Checking…", TEXT_MUTED, BG_MENU, BORDER_SUBTLE),
+    }
+}
+
 fn stepper_button(
     id: impl Into<SharedString>,
     label: &'static str,
@@ -87,6 +165,90 @@ fn stepper_button(
     el
 }
 
+fn build_stroke_polyline(
+    pts: &[(f32, f32)],
+    width: f32,
+    dash: Option<&[f32]>,
+) -> Option<gpui::Path> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let mut builder = PathBuilder::stroke(px(width));
+    if let Some(d) = dash {
+        let pixels: Vec<_> = d.iter().map(|&v| px(v)).collect();
+        builder = builder.dash_array(&pixels);
+    }
+    builder.move_to(point(px(pts[0].0), px(pts[0].1)));
+    for &(x, y) in &pts[1..] {
+        builder.line_to(point(px(x), px(y)));
+    }
+    builder.build().ok()
+}
+
+fn build_fill_polygon(pts: &[(f32, f32)]) -> Option<gpui::Path> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let mut builder = PathBuilder::fill();
+    builder.move_to(point(px(pts[0].0), px(pts[0].1)));
+    for &(x, y) in &pts[1..] {
+        builder.line_to(point(px(x), px(y)));
+    }
+    builder.close();
+    builder.build().ok()
+}
+
+fn paint_axis_label(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    text: String,
+    origin: (f32, f32),
+    align: TextAlign,
+    align_width: f32,
+    color: Hsla,
+) {
+    let font = window.text_style().font();
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), px(10.0), &[run], None);
+    let _ = line.paint(
+        point(px(origin.0), px(origin.1)),
+        px(12.0),
+        align,
+        Some(px(align_width)),
+        window,
+        cx,
+    );
+}
+
+fn factory_reference_polyline(plot: PlotRect, factory_pwm: &[(i32, i32)]) -> Vec<(f32, f32)> {
+    let (Some(&(first_t, first_pwm)), Some(&(last_t, last_pwm))) =
+        (factory_pwm.first(), factory_pwm.last())
+    else {
+        return Vec::new();
+    };
+    let to_pct = |pwm: i32| (pwm.clamp(0, 255) as f32) * 100.0 / 255.0;
+    let mut out = Vec::with_capacity(factory_pwm.len() + 2);
+    if (first_t as f32) > TEMP_MIN {
+        out.push(data_to_plot(plot, TEMP_MIN, to_pct(first_pwm)));
+    }
+    for &(t, pwm) in factory_pwm {
+        out.push(data_to_plot(plot, t as f32, to_pct(pwm)));
+    }
+    if (last_t as f32) < TEMP_MAX {
+        out.push(data_to_plot(plot, TEMP_MAX, to_pct(last_pwm)));
+    }
+    out
+}
+
 /// GPUI view for the Settings window (`General` and `Fan Curves` tabs).
 pub struct SettingsView {
     app: Entity<FanSwitcherApp>,
@@ -95,6 +257,12 @@ pub struct SettingsView {
     poll_save_status: Option<(bool, String)>,
     selected_profile: String,
     selected_channel: String,
+    selected_point_idx: usize,
+    dragging_point: Option<usize>,
+    last_plot_rect: Rc<Cell<Option<PlotRect>>>,
+    watch_service_state: Option<ServiceState>,
+    last_initialized: bool,
+    last_factory_fingerprint: Option<BTreeMap<String, Vec<(i32, i32)>>>,
     draft: Option<CurveEditorDraft>,
     curve_save_status: Option<(bool, String)>,
     saving: bool,
@@ -107,13 +275,72 @@ impl SettingsView {
         focus_handle: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&app, |_, _, cx| cx.notify()).detach();
+        cx.observe(&app, |this, app, cx| {
+            let status = app.read(cx).status.clone();
+            let now_initialized = status.initialized;
+            let now_fp = factory_curves_fingerprint(&status);
+
+            if !this.last_initialized && now_initialized {
+                if is_editable_profile(&this.selected_profile) {
+                    this.draft = CurveEditorDraft::from_status(&this.selected_profile, &status);
+                    this.dragging_point = None;
+                    this.clamp_selected_point();
+                }
+            } else if this.last_initialized && !now_initialized {
+                this.draft = None;
+                this.dragging_point = None;
+                this.curve_save_status = None;
+                this.selected_point_idx = 0;
+            } else if now_initialized
+                && now_fp != this.last_factory_fingerprint
+                && is_editable_profile(&this.selected_profile)
+            {
+                this.draft = CurveEditorDraft::from_status(&this.selected_profile, &status);
+                this.dragging_point = None;
+                this.clamp_selected_point();
+                this.curve_save_status = Some((
+                    false,
+                    "Factory Default curve changed; draft reloaded.".to_string(),
+                ));
+            }
+
+            this.last_initialized = now_initialized;
+            this.last_factory_fingerprint = now_fp;
+            cx.notify();
+        })
+        .detach();
+
+        let (svc_tx, svc_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = svc_tx.send(read_watch_service_state());
+        });
+        cx.spawn(async move |weak, cx| {
+            let state = loop {
+                match svc_rx.try_recv() {
+                    Ok(s) => break s,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(30))
+                            .await;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.watch_service_state = Some(state);
+                cx.notify();
+            });
+        })
+        .detach();
 
         let selected_channel = initial_status
             .channels
             .first()
             .cloned()
             .unwrap_or_else(|| "pwm1".to_string());
+        let last_initialized = initial_status.initialized;
+        let last_factory_fingerprint = factory_curves_fingerprint(&initial_status);
+
         Self {
             app,
             focus_handle,
@@ -121,15 +348,36 @@ impl SettingsView {
             poll_save_status: None,
             selected_profile: "factory".to_string(),
             selected_channel,
+            selected_point_idx: 0,
+            dragging_point: None,
+            last_plot_rect: Rc::new(Cell::new(None)),
+            watch_service_state: None,
+            last_initialized,
+            last_factory_fingerprint,
             draft: None,
             curve_save_status: None,
             saving: false,
         }
     }
 
+    fn clamp_selected_point(&mut self) {
+        let count = self
+            .draft
+            .as_ref()
+            .and_then(|d| d.points(&self.selected_channel))
+            .map(|pts| pts.len())
+            .unwrap_or(0);
+        if count == 0 {
+            self.selected_point_idx = 0;
+        } else if self.selected_point_idx >= count {
+            self.selected_point_idx = count - 1;
+        }
+    }
+
     fn set_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            self.dragging_point = None;
             if tab == SettingsTab::FanCurves {
                 self.sync_selected_channel_from_app(cx);
             }
@@ -182,6 +430,8 @@ impl SettingsView {
             return;
         }
         self.selected_profile = profile.to_string();
+        self.selected_point_idx = 0;
+        self.dragging_point = None;
         self.curve_save_status = None;
         self.sync_selected_channel_from_app(cx);
 
@@ -204,6 +454,20 @@ impl SettingsView {
     fn select_channel(&mut self, channel: &str, cx: &mut Context<Self>) {
         if self.selected_channel != channel {
             self.selected_channel = channel.to_string();
+            self.selected_point_idx = 0;
+            self.dragging_point = None;
+            cx.notify();
+        }
+    }
+
+    fn select_point_offset(&mut self, delta: isize, total: usize, cx: &mut Context<Self>) {
+        if total == 0 {
+            self.selected_point_idx = 0;
+            return;
+        }
+        let next = (self.selected_point_idx as isize + delta).clamp(0, total as isize - 1) as usize;
+        if next != self.selected_point_idx {
+            self.selected_point_idx = next;
             cx.notify();
         }
     }
@@ -238,6 +502,8 @@ impl SettingsView {
         let status = self.app.read(cx).status.clone();
         if let Some(draft) = &mut self.draft {
             if draft.reset_from_builtin(seed, &status) {
+                self.dragging_point = None;
+                self.clamp_selected_point();
                 self.curve_save_status = Some((
                     false,
                     format!(
@@ -264,8 +530,175 @@ impl SettingsView {
         }
         let status = self.app.read(cx).status.clone();
         self.draft = CurveEditorDraft::from_status(&self.selected_profile, &status);
+        self.dragging_point = None;
+        self.clamp_selected_point();
         self.curve_save_status = Some((false, "Discarded unsaved edits.".to_string()));
         cx.notify();
+    }
+
+    fn export_profile(&mut self, cx: &mut Context<Self>) {
+        if self.saving || !is_editable_profile(&self.selected_profile) {
+            return;
+        }
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let status = self.app.read(cx).status.clone();
+        let bytes = match draft.to_export_payload(&self.selected_profile, &status) {
+            Ok(b) => b,
+            Err(err) => {
+                self.curve_save_status = Some((true, format!("Export failed: {err}")));
+                cx.notify();
+                return;
+            }
+        };
+
+        let dir = resolve_default_dialog_dir();
+        let suggested = format!("asus-fan-{}.json", self.selected_profile);
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |weak, cx| {
+            let prompt_res = rx.await;
+            match prompt_res {
+                Ok(Ok(Some(path))) => {
+                    let (wtx, wrx) = mpsc::channel();
+                    thread::spawn(move || {
+                        let _ = wtx.send(fs::write(&path, &bytes));
+                    });
+                    let write_res = loop {
+                        match wrx.try_recv() {
+                            Ok(r) => break r,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(20))
+                                    .await;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => return,
+                        }
+                    };
+                    let _ = weak.update(cx, |this, cx| {
+                        match write_res {
+                            Ok(()) => {
+                                this.curve_save_status =
+                                    Some((false, "Exported profile JSON.".to_string()));
+                            }
+                            Err(err) => {
+                                this.curve_save_status =
+                                    Some((true, format!("Export failed: {err}")));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.curve_save_status =
+                            Some((true, format!("Export dialog failed: {err}")));
+                        cx.notify();
+                    });
+                }
+                Err(_) => {}
+            }
+        })
+        .detach();
+    }
+
+    fn import_profile(&mut self, cx: &mut Context<Self>) {
+        if self.saving || !is_editable_profile(&self.selected_profile) {
+            return;
+        }
+        let status = self.app.read(cx).status.clone();
+        let (expected_channels, factory_curves) = match extract_factory_channel_curves(&status) {
+            Ok(v) => v,
+            Err(err) => {
+                self.curve_save_status = Some((true, format!("Import failed: {err}")));
+                cx.notify();
+                return;
+            }
+        };
+
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Fan Profile JSON".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let prompt_res = rx.await;
+            match prompt_res {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let (rtx, rrx) = mpsc::channel();
+                    thread::spawn(move || {
+                        let outcome = (|| -> Result<CurveEditorDraft, String> {
+                            let meta = fs::metadata(&path)
+                                .map_err(|err| format!("Cannot read file metadata: {err}"))?;
+                            if !meta.is_file() {
+                                return Err("Selected path is not a regular file.".to_string());
+                            }
+                            if meta.len() > MAX_IMPORT_FILE_BYTES as u64 {
+                                return Err(format!(
+                                    "File exceeds maximum size of {MAX_IMPORT_FILE_BYTES} bytes."
+                                ));
+                            }
+                            let bytes = fs::read(&path)
+                                .map_err(|err| format!("Cannot read file: {err}"))?;
+                            let exported = parse_and_validate_profile_import(
+                                &bytes,
+                                &expected_channels,
+                                &factory_curves,
+                            )
+                            .map_err(|err| err.to_string())?;
+                            CurveEditorDraft::from_imported_curves(&exported.curves, &status)
+                        })();
+                        let _ = rtx.send(outcome);
+                    });
+
+                    let import_res = loop {
+                        match rrx.try_recv() {
+                            Ok(r) => break r,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(20))
+                                    .await;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => return,
+                        }
+                    };
+                    let _ = weak.update(cx, |this, cx| {
+                        match import_res {
+                            Ok(new_draft) => {
+                                this.draft = Some(new_draft);
+                                this.dragging_point = None;
+                                this.selected_point_idx = 0;
+                                this.curve_save_status = Some((
+                                    false,
+                                    "Imported into draft. Review and click Save to apply."
+                                        .to_string(),
+                                ));
+                            }
+                            Err(err) => {
+                                this.curve_save_status =
+                                    Some((true, format!("Import failed: {err}")));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.curve_save_status =
+                            Some((true, format!("Import dialog failed: {err}")));
+                        cx.notify();
+                    });
+                }
+                Err(_) => {}
+            }
+        })
+        .detach();
     }
 
     fn save_draft(&mut self, cx: &mut Context<Self>) {
@@ -306,6 +739,7 @@ impl SettingsView {
         let profile = self.selected_profile.clone();
         let display = profile_display_name(&profile);
         self.saving = true;
+        self.dragging_point = None;
         self.curve_save_status = Some((false, format!("Saving {display} curve…")));
         cx.notify();
 
@@ -333,9 +767,9 @@ impl SettingsView {
             let _ = weak.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
-                    Ok(_) => {
+                    Ok(stdout) => {
                         this.curve_save_status =
-                            Some((false, format!("Saved {display} curve successfully.")));
+                            Some((false, format_save_profile_feedback(display, &stdout)));
                         app_entity.update(cx, |app, cx| {
                             app.refresh_status(cx);
                         });
@@ -352,6 +786,60 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn handle_canvas_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        points: &[(i32, i32)],
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plot) = self.last_plot_rect.get() else {
+            return;
+        };
+        let mx: f32 = event.position.x.into();
+        let my: f32 = event.position.y.into();
+        if let Some(idx) = hit_test_point(plot, points, mx, my) {
+            self.selected_point_idx = idx;
+            if editable && !self.saving {
+                self.dragging_point = Some(idx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn handle_canvas_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(idx) = self.dragging_point else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left)
+            || self.saving
+            || !is_editable_profile(&self.selected_profile)
+        {
+            self.dragging_point = None;
+            cx.notify();
+            return;
+        }
+        let Some(plot) = self.last_plot_rect.get() else {
+            return;
+        };
+        let mx: f32 = event.position.x.into();
+        let my: f32 = event.position.y.into();
+        let (target_t, target_p) = plot_to_data(plot, mx, my);
+        let changed = self.draft.as_mut().is_some_and(|draft| {
+            draft.set_point_clamped(&self.selected_channel, idx, target_t, target_p)
+        });
+        if changed {
+            self.curve_save_status = None;
+            cx.notify();
+        }
+    }
+
+    fn stop_dragging(&mut self, cx: &mut Context<Self>) {
+        if self.dragging_point.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -410,6 +898,7 @@ impl SettingsView {
             .unwrap_or_else(|| "(unavailable)".to_string());
         let events_log_path_text = app.events_log_path.display().to_string();
 
+        let (svc_label, svc_fg, svc_bg, svc_border) = service_state_badge(self.watch_service_state);
         let can_dec = current_secs > MIN_POLL_INTERVAL_SECS;
         let can_inc = current_secs < MAX_POLL_INTERVAL_SECS;
 
@@ -544,6 +1033,49 @@ impl SettingsView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT_PRIMARY))
+                            .child("Background Watcher Service (read-only)"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("asus-fan-watch.service"),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(svc_border))
+                                    .bg(rgb(svc_bg))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(svc_fg))
+                                    .child(svc_label),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
                             .child("File Locations (read-only)"),
                     )
                     .child(
@@ -628,12 +1160,17 @@ impl SettingsView {
         row
     }
 
-    fn render_channel_tabs(&self, channels: &[String], cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = div().flex().items_center().gap_1();
+    fn render_channel_row(
+        &self,
+        channels: &[String],
+        show_import_export: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut tabs = div().flex().items_center().gap_1();
         for ch in channels {
             let selected = self.selected_channel == *ch;
             let ch_owned = ch.clone();
-            row = row.child(
+            tabs = tabs.child(
                 div()
                     .id(format!("channel-tab-{ch}"))
                     .px_2p5()
@@ -657,128 +1194,443 @@ impl SettingsView {
                     .child(channel_header(ch)),
             );
         }
+
+        let mut row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(tabs);
+        if show_import_export {
+            let can_io = !self.saving && self.draft.is_some();
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        button_secondary("btn-import-profile", "Import…", can_io)
+                            .when(can_io, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| this.import_profile(cx)))
+                            }),
+                    )
+                    .child(
+                        button_secondary("btn-export-profile", "Export…", can_io)
+                            .when(can_io, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| this.export_profile(cx)))
+                            }),
+                    ),
+            );
+        }
         row
     }
 
-    fn render_readonly_curve_table(
+    fn render_curve_canvas_card(
         &self,
-        status: &StatusPayload,
-        channel: &str,
+        points: Vec<(i32, i32)>,
+        factory_pwm: Option<Vec<(i32, i32)>>,
+        violating_indices: Vec<usize>,
+        editable: bool,
+        is_factory: bool,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let points = status
-            .curves
-            .as_ref()
-            .and_then(|c| c.get(&self.selected_profile))
-            .and_then(|m| m.get(channel));
+        let profile_label = profile_display_name(&self.selected_profile);
+        let selected_idx = self.selected_point_idx.min(points.len().saturating_sub(1));
+        let dragging_idx = self.dragging_point;
 
-        let mut table = div()
+        let plot_cell = Rc::clone(&self.last_plot_rect);
+        let points_for_paint = points.clone();
+        let points_for_hit = points.clone();
+        let factory_for_paint = factory_pwm.clone();
+
+        let swatch_color = if is_factory { TEXT_MUTED } else { TEXT_ACCENT };
+        let legend = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .pt_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(14.0))
+                                    .h(px(2.5))
+                                    .rounded_sm()
+                                    .bg(rgb(swatch_color)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(profile_label),
+                            ),
+                    )
+                    .when(!is_factory, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .w(px(14.0))
+                                        .h(px(8.0))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(rgb(TEXT_ERROR))
+                                        .bg(rgba(COLOR_FORBIDDEN_FILL)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child("Factory Default (min floor)"),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(if editable {
+                        "Drag handles or use controls below"
+                    } else {
+                        "Click handle to inspect"
+                    }),
+            );
+
+        let canvas_el = canvas(
+            move |el_bounds, _, _| {
+                let ox: f32 = el_bounds.origin.x.into();
+                let oy: f32 = el_bounds.origin.y.into();
+                let w: f32 = el_bounds.size.width.into();
+                let h: f32 = el_bounds.size.height.into();
+                let plot = compute_plot_rect(ox, oy, w, h);
+                plot_cell.set(Some(plot));
+                plot
+            },
+            move |_el_bounds, plot, window, cx| {
+                // Plot backdrop
+                window.paint_quad(quad(
+                    bounds(point(px(plot.x), px(plot.y)), size(px(plot.w), px(plot.h))),
+                    Corners::all(px(2.0)),
+                    rgb(BG_CARD_ALT),
+                    Edges::all(px(1.0)),
+                    rgb(BORDER_SUBTLE),
+                    BorderStyle::Solid,
+                ));
+
+                let label_color: Hsla = rgb(TEXT_MUTED).into();
+
+                // Horizontal gridlines + Y labels (0%..100%)
+                for pct in Y_GRID_TICKS {
+                    let (_, gy) = data_to_plot(plot, TEMP_MIN, pct as f32);
+                    if pct > 0 && pct < 100 {
+                        window.paint_quad(gpui::fill(
+                            bounds(point(px(plot.x), px(gy)), size(px(plot.w), px(1.0))),
+                            rgba(COLOR_GRIDLINE),
+                        ));
+                    }
+                    paint_axis_label(
+                        window,
+                        cx,
+                        format!("{pct}%"),
+                        (plot.x - PLOT_PAD_LEFT, gy - 6.0),
+                        TextAlign::Right,
+                        PLOT_PAD_LEFT - 6.0,
+                        label_color,
+                    );
+                }
+
+                // Vertical gridlines + X labels (0°C..100°C)
+                for temp in X_GRID_TICKS {
+                    let (gx, _) = data_to_plot(plot, temp as f32, 0.0);
+                    if temp > 0 {
+                        window.paint_quad(gpui::fill(
+                            bounds(point(px(gx), px(plot.y)), size(px(1.0), px(plot.h))),
+                            rgba(COLOR_GRIDLINE),
+                        ));
+                    }
+                    paint_axis_label(
+                        window,
+                        cx,
+                        format!("{temp}°C"),
+                        (gx - 18.0, plot.y + plot.h + 6.0),
+                        TextAlign::Center,
+                        36.0,
+                        label_color,
+                    );
+                }
+
+                // Forbidden floor polygon & dashed Factory Default reference line
+                if !is_factory {
+                    if let Some(factory) = &factory_for_paint {
+                        let poly = forbidden_floor_polygon(plot, factory);
+                        if let Some(path) = build_fill_polygon(&poly) {
+                            window.paint_path(path, rgba(COLOR_FORBIDDEN_FILL));
+                        }
+                        let ref_line = factory_reference_polyline(plot, factory);
+                        if let Some(path) = build_stroke_polyline(&ref_line, 1.5, Some(&[5.0, 4.0]))
+                        {
+                            window.paint_path(path, rgba(COLOR_FACTORY_DASH));
+                        }
+                    }
+                }
+
+                // Active curve translucent fill + stroke
+                if !points_for_paint.is_empty() {
+                    let curve_px: Vec<(f32, f32)> = points_for_paint
+                        .iter()
+                        .map(|&(t, p)| data_to_plot(plot, t as f32, p as f32))
+                        .collect();
+
+                    if curve_px.len() >= 2 {
+                        let mut fill_poly = Vec::with_capacity(curve_px.len() + 2);
+                        fill_poly.push((curve_px[0].0, plot.y + plot.h));
+                        fill_poly.extend_from_slice(&curve_px);
+                        fill_poly.push((curve_px[curve_px.len() - 1].0, plot.y + plot.h));
+                        if let Some(fill_path) = build_fill_polygon(&fill_poly) {
+                            let fill_color = if is_factory {
+                                COLOR_FACTORY_FILL
+                            } else {
+                                COLOR_ACTIVE_FILL
+                            };
+                            window.paint_path(fill_path, rgba(fill_color));
+                        }
+                        if let Some(stroke_path) = build_stroke_polyline(&curve_px, 2.5, None) {
+                            let stroke_color = if is_factory { TEXT_MUTED } else { TEXT_ACCENT };
+                            window.paint_path(stroke_path, rgb(stroke_color));
+                        }
+                    }
+
+                    // Crosshair through selected point
+                    if let Some(&(sx, sy)) = curve_px.get(selected_idx) {
+                        let ch_color = if is_factory {
+                            COLOR_CROSSHAIR_FACTORY
+                        } else {
+                            COLOR_CROSSHAIR_ACTIVE
+                        };
+                        window.paint_quad(gpui::fill(
+                            bounds(point(px(sx), px(plot.y)), size(px(1.0), px(plot.h))),
+                            rgba(ch_color),
+                        ));
+                        window.paint_quad(gpui::fill(
+                            bounds(point(px(plot.x), px(sy)), size(px(plot.w), px(1.0))),
+                            rgba(ch_color),
+                        ));
+                    }
+
+                    // Circular handles
+                    for (idx, &(hx, hy)) in curve_px.iter().enumerate() {
+                        let is_selected = idx == selected_idx;
+                        let is_dragging = dragging_idx == Some(idx);
+                        let is_bad = violating_indices.contains(&idx);
+                        let diameter = if is_selected || is_dragging {
+                            14.0
+                        } else {
+                            10.0
+                        };
+                        let radius = diameter / 2.0;
+                        let fill_hex = if is_bad {
+                            TEXT_ERROR
+                        } else if is_factory {
+                            TEXT_MUTED
+                        } else if is_selected || is_dragging {
+                            TEXT_ACCENT
+                        } else {
+                            BG_BTN_PRIMARY
+                        };
+                        let border_hex = if is_selected || is_dragging {
+                            TEXT_PRIMARY
+                        } else {
+                            BG_ROOT
+                        };
+                        let border_w = if is_selected || is_dragging { 2.0 } else { 1.5 };
+                        window.paint_quad(quad(
+                            bounds(
+                                point(px(hx - radius), px(hy - radius)),
+                                size(px(diameter), px(diameter)),
+                            ),
+                            Corners::all(px(radius)),
+                            rgb(fill_hex),
+                            Edges::all(px(border_w)),
+                            rgb(border_hex),
+                            BorderStyle::Solid,
+                        ));
+                    }
+                }
+            },
+        )
+        .w_full()
+        .h(px(CANVAS_HEIGHT_PX));
+
+        div()
             .flex()
             .flex_col()
             .rounded_md()
             .border_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_CARD))
-            .overflow_hidden();
+            .overflow_hidden()
+            .child(legend)
+            .child(
+                div()
+                    .id("curve-canvas-surface")
+                    .w_full()
+                    .h(px(CANVAS_HEIGHT_PX))
+                    .when(editable, |el| el.cursor_pointer())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event, _, cx| {
+                            this.handle_canvas_mouse_down(event, &points_for_hit, editable, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.stop_dragging(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.stop_dragging(cx)),
+                    )
+                    .child(canvas_el),
+            )
+    }
 
-        table = table.child(
-            div()
-                .flex()
-                .w_full()
-                .bg(rgb(BG_MENU))
-                .border_b_1()
+    fn render_readonly_curve_view(
+        &self,
+        status: &StatusPayload,
+        channel: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let raw_points = status
+            .curves
+            .as_ref()
+            .and_then(|c| c.get(&self.selected_profile))
+            .and_then(|m| m.get(channel));
+
+        let Some(pts) = raw_points.filter(|p| !p.is_empty()) else {
+            return div()
+                .p_4()
+                .rounded_md()
+                .border_1()
                 .border_color(rgb(BORDER_SUBTLE))
-                .py_1()
-                .px_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Temp"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_center()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Fan Speed"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_end()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Raw PWM"),
-                ),
-        );
+                .bg(rgb(BG_CARD))
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child("No curve data available for this profile and channel.")
+                .into_any_element();
+        };
 
-        match points {
-            Some(pts) if !pts.is_empty() => {
-                for (idx, pt) in pts.iter().enumerate() {
-                    table = table.child(
+        let is_factory = self.selected_profile == "factory";
+        let factory_pwm = if is_factory {
+            None
+        } else {
+            status
+                .curves
+                .as_ref()
+                .and_then(|c| c.get("factory"))
+                .and_then(|m| m.get(channel))
+                .map(|v| v.iter().map(|pt| (pt.temp_c, pt.pwm)).collect())
+        };
+
+        let points_data: Vec<(i32, i32)> = pts.iter().map(|pt| (pt.temp_c, pt.pct)).collect();
+        let total = pts.len();
+        let idx = self.selected_point_idx.min(total - 1);
+        let cur = &pts[idx];
+        let can_prev = idx > 0;
+        let can_next = idx + 1 < total;
+
+        let fine_tune_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_CARD))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        stepper_button("btn-pt-prev", "‹ Prev", can_prev).when(can_prev, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_point_offset(-1, total, cx);
+                            }))
+                        }),
+                    )
+                    .child(
                         div()
+                            .min_w(px(42.0))
                             .flex()
-                            .w_full()
-                            .px_3()
-                            .py_1p5()
-                            .bg(rgb(if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("{}°C", pt.temp_c)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .justify_center()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!("{}%", pt.pct)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .justify_end()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(format!("{}", pt.pwm)),
-                            ),
-                    );
-                }
-            }
-            _ => {
-                table = table.child(
-                    div()
-                        .p_3()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("No curve data available for this profile and channel."),
-                );
-            }
-        }
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("Pt #{}", idx + 1)),
+                    )
+                    .child(stepper_button("btn-pt-next", "Next ›", can_next).when(
+                        can_next,
+                        |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_point_offset(1, total, cx);
+                            }))
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child(format!("Temp: {}°C", cur.temp_c)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("Speed: {}%", cur.pct)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("PWM: {}", cur.pwm)),
+                    ),
+            );
 
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                "{} — read-only preview for {}.",
-                profile_display_name(&self.selected_profile),
-                channel_header(channel)
-            )))
-            .child(table)
+            .child(self.render_curve_canvas_card(
+                points_data,
+                factory_pwm,
+                Vec::new(),
+                false,
+                is_factory,
+                cx,
+            ))
+            .child(fine_tune_bar)
+            .into_any_element()
     }
 
     fn render_editable_curve_editor(
@@ -795,7 +1647,8 @@ impl SettingsView {
                 .bg(rgb(BG_CARD))
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
-                .child("Curve data is unavailable for editing.");
+                .child("Curve data is unavailable for editing.")
+                .into_any_element();
         };
 
         let Some(pts) = draft.points(channel) else {
@@ -807,213 +1660,195 @@ impl SettingsView {
                 .bg(rgb(BG_CARD))
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
-                .child(format!("No editable points for {channel}."));
+                .child(format!("No editable points for {channel}."))
+                .into_any_element();
         };
+        if pts.is_empty() {
+            return div()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_CARD))
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(format!("No editable points for {channel}."))
+                .into_any_element();
+        }
 
+        let points_data = pts.to_vec();
+        let factory_pwm = draft.factory_points(channel).map(|s| s.to_vec());
+        let mut violating_indices = Vec::new();
+        let mut first_violation: Option<(usize, String)> = None;
+        for i in 0..pts.len() {
+            if let Some(msg) = draft.row_violation(channel, i) {
+                violating_indices.push(i);
+                if first_violation.is_none() {
+                    first_violation = Some((i, msg));
+                }
+            }
+        }
+
+        let total = pts.len();
+        let idx = self.selected_point_idx.min(total - 1);
+        let (temp_c, pct) = pts[idx];
+        let floor_pct = draft.factory_floor_pct(channel, idx).unwrap_or(0);
+        let selected_err = violating_indices.contains(&idx);
         let can_edit = !self.saving;
-        let seed_name = profile_display_name(default_seed_for_editable(&self.selected_profile));
-        let profile_label = profile_display_name(&self.selected_profile);
+        let can_prev = idx > 0;
+        let can_next = idx + 1 < total;
 
-        let mut table = div()
+        let fine_tune_bar = div()
             .flex()
-            .flex_col()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2p5()
+            .py_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_CARD))
-            .overflow_hidden();
-
-        table = table.child(
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .bg(rgb(BG_MENU))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .px_3()
-                .py_1()
-                .child(
-                    div()
-                        .w(px(150.0))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Temp (°C)"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_center()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Speed (%)"),
-                )
-                .child(
-                    div()
-                        .w(px(90.0))
-                        .flex()
-                        .justify_end()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Factory Min"),
-                ),
-        );
-
-        for (idx, &(temp_c, pct)) in pts.iter().enumerate() {
-            let floor_pct = draft.factory_floor_pct(channel, idx).unwrap_or(0);
-            let violation = draft.row_violation(channel, idx);
-            let is_err = violation.is_some();
-
-            let mut row_wrap = div().flex().flex_col().bg(rgb(if is_err {
-                BG_ERROR_ROW
-            } else if idx % 2 == 0 {
-                BG_CARD
+            .border_color(rgb(if selected_err {
+                BORDER_ERROR
             } else {
-                BG_CARD_ALT
-            }));
-            if is_err {
-                row_wrap = row_wrap.border_l_2().border_color(rgb(BORDER_ERROR));
-            }
-
-            row_wrap = row_wrap.child(
+                BORDER_SUBTLE
+            }))
+            .bg(rgb(if selected_err { BG_ERROR_ROW } else { BG_CARD }))
+            .child(
                 div()
                     .flex()
                     .items_center()
-                    .w_full()
-                    .px_3()
-                    .py_1()
+                    .gap_1()
                     .child(
-                        div()
-                            .w(px(150.0))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                stepper_button(format!("temp-dec-{idx}"), "−", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.step_temp(idx, -1, cx);
-                                        }))
-                                    },
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(44.0))
-                                    .flex()
-                                    .justify_center()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!("{temp_c}°C")),
-                            )
-                            .child(
-                                stepper_button(format!("temp-inc-{idx}"), "+", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.step_temp(idx, 1, cx);
-                                        }))
-                                    },
-                                ),
-                            ),
+                        stepper_button("btn-pt-prev", "‹ Prev", can_prev).when(can_prev, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_point_offset(-1, total, cx);
+                            }))
+                        }),
                     )
                     .child(
                         div()
-                            .flex_1()
+                            .min_w(px(38.0))
                             .flex()
-                            .items_center()
                             .justify_center()
-                            .gap_1()
-                            .child(
-                                stepper_button(format!("pct-m5-{idx}"), "-5", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.step_pct(idx, -5, cx);
-                                        }))
-                                    },
-                                ),
-                            )
-                            .child(
-                                stepper_button(format!("pct-m1-{idx}"), "-1", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.step_pct(idx, -1, cx);
-                                        }))
-                                    },
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(44.0))
-                                    .flex()
-                                    .justify_center()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if is_err { TEXT_ERROR } else { TEXT_PRIMARY }))
-                                    .child(format!("{pct}%")),
-                            )
-                            .child(
-                                stepper_button(format!("pct-p1-{idx}"), "+1", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.step_pct(idx, 1, cx);
-                                        }))
-                                    },
-                                ),
-                            )
-                            .child(
-                                stepper_button(format!("pct-p5-{idx}"), "+5", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.step_pct(idx, 5, cx);
-                                        }))
-                                    },
-                                ),
-                            ),
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("Pt #{}", idx + 1)),
+                    )
+                    .child(stepper_button("btn-pt-next", "Next ›", can_next).when(
+                        can_next,
+                        |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_point_offset(1, total, cx);
+                            }))
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        stepper_button("btn-temp-dec", "−", can_edit).when(can_edit, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_temp(idx, -1, cx);
+                            }))
+                        }),
                     )
                     .child(
                         div()
-                            .w(px(90.0))
+                            .min_w(px(36.0))
                             .flex()
-                            .justify_end()
+                            .justify_center()
                             .text_xs()
-                            .text_color(rgb(if is_err { TEXT_ERROR } else { TEXT_MUTED }))
-                            .child(format!("≥ {floor_pct}%")),
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("{temp_c}°C")),
+                    )
+                    .child(
+                        stepper_button("btn-temp-inc", "+", can_edit).when(can_edit, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_temp(idx, 1, cx);
+                            }))
+                        }),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        stepper_button("btn-pct-m5", "-5", can_edit).when(can_edit, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_pct(idx, -5, cx);
+                            }))
+                        }),
+                    )
+                    .child(
+                        stepper_button("btn-pct-m1", "-1", can_edit).when(can_edit, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_pct(idx, -1, cx);
+                            }))
+                        }),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(36.0))
+                            .flex()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if selected_err {
+                                TEXT_ERROR
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(format!("{pct}%")),
+                    )
+                    .child(
+                        stepper_button("btn-pct-p1", "+1", can_edit).when(can_edit, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_pct(idx, 1, cx);
+                            }))
+                        }),
+                    )
+                    .child(
+                        stepper_button("btn-pct-p5", "+5", can_edit).when(can_edit, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_pct(idx, 5, cx);
+                            }))
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(if selected_err { TEXT_ERROR } else { TEXT_MUTED }))
+                    .child(format!("Floor ≥ {floor_pct}%")),
             );
-
-            if let Some(msg) = violation {
-                row_wrap = row_wrap.child(
-                    div()
-                        .px_3()
-                        .pb_1()
-                        .text_xs()
-                        .text_color(rgb(TEXT_ERROR))
-                        .child(msg),
-                );
-            }
-
-            table = table.child(row_wrap);
-        }
 
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                "Editing {profile_label} — points must stay monotonic and at or above \
-                     Factory Default. Seeded from {seed_name}."
-            )))
-            .child(table)
+            .child(self.render_curve_canvas_card(
+                points_data,
+                factory_pwm,
+                violating_indices,
+                true,
+                false,
+                cx,
+            ))
+            .child(fine_tune_bar)
+            .when_some(first_violation, |el, (v_idx, msg)| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_ERROR))
+                        .child(format!("Pt #{}: {msg}", v_idx + 1)),
+                )
+            })
             .when_some(self.curve_save_status.as_ref(), |el, (is_err, msg)| {
                 el.child(
                     div()
@@ -1022,6 +1857,7 @@ impl SettingsView {
                         .child(msg.clone()),
                 )
             })
+            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1156,19 +1992,21 @@ impl SettingsView {
                 .unwrap_or_else(|| "pwm1".to_string())
         };
 
+        let is_editable = is_editable_profile(&self.selected_profile);
+
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(self.render_profile_pills(cx))
-            .when(!channels.is_empty(), |el| {
-                el.child(self.render_channel_tabs(&channels, cx))
+            .when(!channels.is_empty() || is_editable, |el| {
+                el.child(self.render_channel_row(&channels, is_editable, cx))
             })
-            .child(if is_editable_profile(&self.selected_profile) {
+            .child(if is_editable {
                 self.render_editable_curve_editor(&active_channel, cx)
                     .into_any_element()
             } else {
-                self.render_readonly_curve_table(&status, &active_channel)
+                self.render_readonly_curve_view(&status, &active_channel, cx)
                     .into_any_element()
             })
     }
@@ -1180,6 +2018,9 @@ impl Render for SettingsView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
                 window.remove_window();
+            }))
+            .on_mouse_move(cx.listener(|this, event, _, cx| {
+                this.handle_canvas_mouse_move(event, cx);
             }))
             .flex()
             .flex_col()
