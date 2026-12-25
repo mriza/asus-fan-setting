@@ -4,6 +4,20 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
 
 ![ASUS Fan Curve Switcher GUI](assets/screenshot.png)
 
+## Screenshots
+
+| Manual Profile Dropdown | Settings — General & Polling |
+|---|---|
+| ![Manual Profile Dropdown](assets/screenshot-manual-dropdown.png) | ![Settings General & Polling](assets/screenshot-settings-general.png) |
+
+| Settings — Curve Preview | Settings — Custom Curve Editor |
+|---|---|
+| ![Settings Curve Preview](assets/screenshot-settings-curves-preview.png) | ![Settings Custom Curve Editor](assets/screenshot-settings-curves-editor.png) |
+
+| Event Logs Window | Check for Updates Modal |
+|---|---|
+| ![Event Logs Window](assets/screenshot-logs.png) | ![Check for Updates Modal](assets/screenshot-check-update.png) |
+
 ## Key Features
 
 1. **Universal dynamic `hwmon` & multi-fan detection** — locates `/sys/class/hwmon/hwmon*` with `name=asus_custom_fan_curve` on every run (never persisted statically), supports **1-, 2-, and 3-fan laptops** (`pwm1`, `pwm2`, `pwm3`, ...), discovers companion `name=asus` RPM sensors dynamically, and detects temperature scale (`°C` vs `m°C`).
