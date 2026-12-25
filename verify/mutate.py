@@ -304,6 +304,17 @@ def main() -> int:
                 mutated = original.replace(spec.target, spec.replacement, 1)
                 target_file.write_text(mutated, encoding="utf-8")
 
+                # Clear any cached asus-fan-core artifacts from the shared target dir
+                # before each mutation so Cargo can never reuse a prior build by mtime.
+                subprocess.run(
+                    ["cargo", "clean", "--offline", "-p", "asus-fan-core"],
+                    cwd=work_root,
+                    env=cargo_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
                 cmd = [
                     "cargo",
                     "run",
