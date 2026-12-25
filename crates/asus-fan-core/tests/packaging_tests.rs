@@ -153,16 +153,31 @@ fn setup_mock_curl_and_uname(
 set -euo pipefail
 out=""
 url=""
+proto=""
+proto_redir=""
+tlsv12=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o)
       out="$2"
       shift 2
       ;;
-    -H|--proto)
+    -H)
       shift 2
       ;;
-    --tlsv1.2|-f|-s|-S|-L|-fsSL)
+    --proto)
+      proto="$2"
+      shift 2
+      ;;
+    --proto-redir)
+      proto_redir="$2"
+      shift 2
+      ;;
+    --tlsv1.2)
+      tlsv12=1
+      shift
+      ;;
+    -f|-s|-S|-L|-fsSL)
       shift
       ;;
     http://*|https://*)
@@ -174,6 +189,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+if [[ "$proto" != "=https" || "$proto_redir" != "=https" || "$tlsv12" -ne 1 ]]; then
+  echo "Missing strict HTTPS flags on curl: proto=$proto proto_redir=$proto_redir tlsv12=$tlsv12" >&2
+  exit 23
+fi
 src=""
 if [[ "$url" == *"/releases/latest" ]]; then
   src="{api}"
@@ -303,6 +322,7 @@ fn install_sh_has_no_distro_package_managers_python_or_piped_exec_sudo() {
     assert!(content.contains("getent passwd"));
     assert!(content.contains("visudo -cf"));
     assert!(content.contains("--from-updater"));
+    assert!(content.contains("--proto-redir '=https'"));
 }
 
 #[test]
@@ -490,6 +510,20 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
     assert!(
         !test_root.join("etc/sudoers.d/asusfanctl").exists(),
         "invalid sudoers file must not be moved into place"
+    );
+    assert_eq!(
+        fs::read(test_root.join("opt/asus-fan-ctl/bin/asusfanctl")).unwrap(),
+        b"OLD_CTL",
+        "previous asusfanctl binary must remain intact when visudo fails"
+    );
+    assert_eq!(
+        fs::read(user_home_in_root.join(".local/bin/asusfangui")).unwrap(),
+        b"OLD_GUI",
+        "previous asusfangui binary must remain intact when visudo fails"
+    );
+    assert_eq!(
+        fs::read_to_string(test_root.join("var/lib/asus-fan-ctl/config.json")).unwrap(),
+        r#"{"active_mode":"balanced"}"#
     );
     assert!(test_root.join("var/lib/asus-fan-ctl/factory_default.json").exists());
 
