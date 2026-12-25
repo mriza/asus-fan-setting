@@ -810,21 +810,9 @@ impl SettingsView {
                 .child(format!("No editable points for {channel}."));
         };
 
-        let has_violation = draft.has_any_violation();
-        let can_save = !self.saving && !has_violation;
         let can_edit = !self.saving;
         let seed_name = profile_display_name(default_seed_for_editable(&self.selected_profile));
         let profile_label = profile_display_name(&self.selected_profile);
-        let reset_label: &'static str = if self.selected_profile == "user2" {
-            "Reset to Performance"
-        } else {
-            "Reset to Balanced"
-        };
-        let save_label: &'static str = if self.selected_profile == "user2" {
-            "Save User 2"
-        } else {
-            "Save User 1"
-        };
 
         let mut table = div()
             .flex()
@@ -1034,45 +1022,91 @@ impl SettingsView {
                         .child(msg.clone()),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                button_secondary("btn-reset-draft", reset_label, can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(cx.listener(|this, _, _, cx| {
-                                            this.reset_draft_to_seed(cx);
-                                        }))
-                                    },
-                                ),
-                            )
-                            .child(
-                                button_secondary("btn-discard-draft", "Discard", can_edit).when(
-                                    can_edit,
-                                    |el| {
-                                        el.on_click(
-                                            cx.listener(|this, _, _, cx| this.discard_draft(cx)),
-                                        )
-                                    },
-                                ),
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let initialized = self.app.read(cx).status.initialized;
+        let show_editor_actions = self.active_tab == SettingsTab::FanCurves
+            && initialized
+            && is_editable_profile(&self.selected_profile);
+
+        let close_btn = button_secondary("btn-settings-close", "Close", true).on_click(
+            cx.listener(|_, _, window, _| {
+                window.remove_window();
+            }),
+        );
+
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE));
+
+        if show_editor_actions {
+            let has_violation = self
+                .draft
+                .as_ref()
+                .is_none_or(CurveEditorDraft::has_any_violation);
+            let can_edit = !self.saving && self.draft.is_some();
+            let can_save = !self.saving && self.draft.is_some() && !has_violation;
+            let reset_label: &'static str = if self.selected_profile == "user2" {
+                "Reset to Performance"
+            } else {
+                "Reset to Balanced"
+            };
+            let save_label: &'static str = if self.selected_profile == "user2" {
+                "Save User 2"
+            } else {
+                "Save User 1"
+            };
+
+            bar = bar
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            button_secondary("btn-reset-draft", reset_label, can_edit).when(
+                                can_edit,
+                                |el| {
+                                    el.on_click(cx.listener(|this, _, _, cx| {
+                                        this.reset_draft_to_seed(cx);
+                                    }))
+                                },
                             ),
-                    )
-                    .child(
-                        button_primary("btn-save-draft", save_label, can_save)
-                            .when(can_save, |el| {
-                                el.on_click(cx.listener(|this, _, _, cx| this.save_draft(cx)))
-                            }),
-                    ),
-            )
+                        )
+                        .child(
+                            button_secondary("btn-discard-draft", "Discard", can_edit).when(
+                                can_edit,
+                                |el| {
+                                    el.on_click(
+                                        cx.listener(|this, _, _, cx| this.discard_draft(cx)),
+                                    )
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            button_primary("btn-save-draft", save_label, can_save)
+                                .when(can_save, |el| {
+                                    el.on_click(cx.listener(|this, _, _, cx| this.save_draft(cx)))
+                                }),
+                        )
+                        .child(close_btn),
+                );
+        } else {
+            bar = bar.justify_end().child(close_btn);
+        }
+
+        bar
     }
 
     fn render_fan_curves_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1169,12 +1203,6 @@ impl Render for SettingsView {
                         SettingsTab::FanCurves => self.render_fan_curves_tab(cx).into_any_element(),
                     }),
             )
-            .child(div().flex().justify_end().child(
-                button_secondary("btn-settings-close", "Close", true).on_click(cx.listener(
-                    |_, _, window, _| {
-                        window.remove_window();
-                    },
-                )),
-            ))
+            .child(self.render_footer(cx))
     }
 }

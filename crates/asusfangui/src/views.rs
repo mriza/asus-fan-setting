@@ -278,9 +278,9 @@ impl FanSwitcherApp {
         let mut menu = div()
             .id("manual-profile-dropdown")
             .absolute()
-            .left(px(90.0))
-            .bottom(px(58.0))
-            .w(px(210.0))
+            .right(px(24.0))
+            .top(px(172.0))
+            .w(px(195.0))
             .rounded_md()
             .border_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -462,57 +462,11 @@ impl FanSwitcherApp {
     }
 
     fn render_mode_radios(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut container = div().flex().flex_col().gap_1();
-        for (choice, row_id, label) in MAIN_MODE_RADIOS {
-            let selected = self.mode_choice == choice;
-            container = container.child(
-                div()
-                    .id(row_id)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgb(if selected { BG_CARD } else { BG_ROOT }))
-                    .border_1()
-                    .border_color(rgb(if selected { BG_BTN_PRIMARY } else { BG_ROOT }))
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_mode_choice(choice, cx);
-                    }))
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(if selected { TEXT_ACCENT } else { TEXT_MUTED }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(selected, |dot| {
-                                dot.child(div().size(px(7.0)).rounded_full().bg(rgb(TEXT_ACCENT)))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(if selected {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_SECONDARY
-                            }))
-                            .child(label),
-                    ),
-            );
-        }
-
         let manual_enabled = self.mode_choice == MainModeChoice::Manual && !self.busy;
         let selected_label = manual_profile_label(&self.manual_profile);
         let mut dropdown_btn = div()
             .id("manual-profile-button")
-            .w(px(210.0))
+            .w(px(195.0))
             .px_2p5()
             .py_1()
             .rounded_md()
@@ -522,7 +476,7 @@ impl FanSwitcherApp {
             } else {
                 BORDER_SUBTLE
             }))
-            .bg(rgb(BG_CARD))
+            .bg(rgb(BG_MENU))
             .flex()
             .items_center()
             .justify_between()
@@ -547,25 +501,76 @@ impl FanSwitcherApp {
             dropdown_btn = dropdown_btn.opacity(0.45);
         }
 
-        container.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pl(px(28.0))
-                .pt_0p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(if manual_enabled {
-                            TEXT_SECONDARY
+        let mut dropdown_slot = Some(dropdown_btn);
+        let mut container = div().flex().flex_col().gap_1();
+        for (choice, row_id, label) in MAIN_MODE_RADIOS {
+            let selected = self.mode_choice == choice;
+            let is_manual_row = choice == MainModeChoice::Manual;
+            container = container.child(
+                div()
+                    .id(row_id)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(if selected { BG_CARD } else { BG_ROOT }))
+                    .border_1()
+                    .border_color(rgb(if selected { BG_BTN_PRIMARY } else { BG_ROOT }))
+                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_mode_choice(choice, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(rgb(if selected {
+                                        TEXT_ACCENT
+                                    } else {
+                                        TEXT_MUTED
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(selected, |dot| {
+                                        dot.child(
+                                            div().size(px(7.0)).rounded_full().bg(rgb(TEXT_ACCENT)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if selected {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }))
+                                    .child(label),
+                            ),
+                    )
+                    .when_some(
+                        if is_manual_row {
+                            dropdown_slot.take()
                         } else {
-                            TEXT_MUTED
-                        }))
-                        .child("Profile:"),
-                )
-                .child(dropdown_btn),
-        )
+                            None
+                        },
+                        |row, btn| row.child(btn),
+                    ),
+            );
+        }
+
+        container
     }
 
     fn render_reset_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
