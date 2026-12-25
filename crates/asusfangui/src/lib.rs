@@ -6,6 +6,7 @@ pub mod logs_model;
 pub mod logs_view;
 pub mod settings_store;
 pub mod settings_view;
+pub mod tray;
 pub mod tray_model;
 pub mod update_modal;
 pub mod views;
