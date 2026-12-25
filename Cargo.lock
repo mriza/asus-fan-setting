@@ -338,11 +338,14 @@ name = "asusfangui"
 version = "0.5.0"
 dependencies = [
  "asus-fan-core",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "libc",
+ "png",
  "serde",
  "serde_json",
+ "zbus 5.19.0",
 ]
 
 [[package]]

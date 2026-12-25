@@ -18,6 +18,9 @@ use asusfangui::app::{
     MODE_OPTIONS, SETTINGS_WINDOW_HEIGHT_PX, SETTINGS_WINDOW_WIDTH_PX, WINDOW_INITIAL_HEIGHT_PX,
     WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
 };
+use asusfangui::autostart::{
+    render_autostart_desktop, resolve_autostart_path, sync_autostart_file,
+};
 use asusfangui::curve_canvas::{
     compute_plot_rect, data_to_plot, forbidden_floor_polygon, hit_test_point, plot_to_data,
     HIT_RADIUS_PX, PCT_MAX, PCT_MIN, PLOT_PAD_BOTTOM, PLOT_PAD_LEFT, PLOT_PAD_RIGHT, PLOT_PAD_TOP,
@@ -33,6 +36,10 @@ use asusfangui::logs_model::{
 use asusfangui::settings_store::{
     load_settings, save_settings, GuiSettings, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
     MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
+};
+use asusfangui::tray_model::{
+    build_tray_menu_items, decode_png_to_argb32, format_tray_tooltip, should_minimize_on_close,
+    TrayCommand, TrayMenuEntry, TraySnapshot,
 };
 use asusfangui::update_modal::{
     truncate_release_notes, UpdateAction, UpdateEvent, UpdateModalState,
@@ -361,15 +368,27 @@ fn settings_store_default_clamp_and_atomic_roundtrip() {
     let tmp = TempTestDir::new("settings");
     let path = tmp.path().join("nested").join("settings.json");
 
-    // Missing file defaults to 2s.
+    // Missing file defaults to 2s and tray defaults (true, false).
     let missing = load_settings(&path);
     assert_eq!(missing.poll_interval_secs, 2);
     assert_eq!(missing.version, 1);
+    assert!(missing.minimize_to_tray);
+    assert!(!missing.start_minimized);
 
-    // Corrupt JSON defaults to 2s.
+    // Corrupt JSON defaults to 2s and tray defaults (true, false).
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     fs::write(&path, "{not-valid-json").expect("write corrupt");
-    assert_eq!(load_settings(&path).poll_interval_secs, 2);
+    let corrupt = load_settings(&path);
+    assert_eq!(corrupt.poll_interval_secs, 2);
+    assert!(corrupt.minimize_to_tray);
+    assert!(!corrupt.start_minimized);
+
+    // Legacy v0.5.0 JSON lacking tray fields defaults cleanly to (true, false).
+    fs::write(&path, r#"{"version":1,"poll_interval_secs":5}"#).expect("write legacy");
+    let legacy = load_settings(&path);
+    assert_eq!(legacy.poll_interval_secs, 5);
+    assert!(legacy.minimize_to_tray);
+    assert!(!legacy.start_minimized);
 
     // Low and high values clamp to 1..=30 on load.
     fs::write(&path, r#"{"version":1,"poll_interval_secs":0}"#).expect("write zero");
@@ -384,15 +403,19 @@ fn settings_store_default_clamp_and_atomic_roundtrip() {
         &GuiSettings {
             version: 1,
             poll_interval_secs: 0,
+            minimize_to_tray: true,
+            start_minimized: false,
         },
     )
     .expect("save clamped low");
     assert_eq!(load_settings(&path).poll_interval_secs, 1);
 
-    // Roundtrip valid value and verify file mode 0644.
+    // Roundtrip valid value including (false, true) and verify file mode 0644.
     let settings = GuiSettings {
         version: 1,
         poll_interval_secs: 5,
+        minimize_to_tray: false,
+        start_minimized: true,
     };
     save_settings(&path, &settings).expect("save valid");
     assert_eq!(load_settings(&path), settings);
@@ -867,4 +890,200 @@ fn logs_model_copy_formatter_and_clear_enable_guard() {
     assert!(can_clear_logs(true, Some(42), false));
     assert!(!can_clear_logs(false, Some(42), true));
     assert!(can_clear_logs(false, None, false));
+}
+
+#[test]
+fn tray_model_tooltip_menu_argb32_and_close_guard() {
+    let active = TraySnapshot {
+        initialized: true,
+        user_mode: Some("performance".to_string()),
+        effective_profile: Some("performance".to_string()),
+        system_power_mode: "performance".to_string(),
+        cpu_temp_c: Some(46),
+        cpu_rpm: Some(4400),
+        gpu_label: "39°C".to_string(),
+        gpu_rpm: Some(3600),
+        alert_level: None,
+        busy: false,
+    };
+    let tip = format_tray_tooltip(&active);
+    assert!(tip.contains("Performance"), "tip={tip}");
+    assert!(tip.contains("46°C 4400 RPM"), "tip={tip}");
+    assert!(tip.contains("39°C 3600 RPM"), "tip={tip}");
+    assert!(
+        !tip.contains("[WARN]") && !tip.contains("[ERROR]"),
+        "tip={tip}"
+    );
+
+    let sleeping = TraySnapshot {
+        gpu_label: "Sleeping".to_string(),
+        gpu_rpm: None,
+        alert_level: Some(LogLevel::Warn),
+        ..active.clone()
+    };
+    let sleeping_tip = format_tray_tooltip(&sleeping);
+    assert!(sleeping_tip.contains("Sleeping"), "tip={sleeping_tip}");
+    assert!(sleeping_tip.ends_with(" [WARN]"), "tip={sleeping_tip}");
+
+    let err_snap = TraySnapshot {
+        alert_level: Some(LogLevel::Error),
+        ..active.clone()
+    };
+    assert!(format_tray_tooltip(&err_snap).ends_with(" [ERROR]"));
+
+    let uninit = TraySnapshot {
+        initialized: false,
+        user_mode: None,
+        effective_profile: None,
+        system_power_mode: "unknown".to_string(),
+        cpu_temp_c: None,
+        cpu_rpm: None,
+        gpu_label: "N/A".to_string(),
+        gpu_rpm: None,
+        alert_level: None,
+        busy: false,
+    };
+    assert_eq!(
+        format_tray_tooltip(&uninit),
+        "ASUS Fan Curve Switcher — Not initialized"
+    );
+
+    // Menu entries for active snapshot.
+    let items = build_tray_menu_items(&active);
+    assert!(matches!(items.first(), Some(TrayMenuEntry::Label { .. })));
+    assert!(matches!(
+        items.get(1),
+        Some(TrayMenuEntry::Separator { .. })
+    ));
+
+    let mode_entries: Vec<(&str, bool, Option<bool>)> = items
+        .iter()
+        .filter_map(|e| match e {
+            TrayMenuEntry::Action {
+                enabled,
+                checked,
+                command: TrayCommand::SelectMode(mode),
+                ..
+            } => Some((mode.as_str(), *enabled, *checked)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        mode_entries,
+        vec![
+            ("factory", true, Some(false)),
+            ("auto", true, Some(false)),
+            ("quiet", true, Some(false)),
+            ("balanced", true, Some(false)),
+            ("performance", true, Some(true)),
+            ("user1", true, Some(false)),
+            ("user2", true, Some(false)),
+        ]
+    );
+
+    let utility_labels_and_cmds: Vec<(&str, &TrayCommand)> = items
+        .iter()
+        .filter_map(|e| match e {
+            TrayMenuEntry::Action {
+                text,
+                command:
+                    cmd @ (TrayCommand::ShowMainWindow
+                    | TrayCommand::OpenSettings
+                    | TrayCommand::OpenLogs
+                    | TrayCommand::OpenCheckUpdate
+                    | TrayCommand::Quit),
+                ..
+            } => Some((text.as_str(), cmd)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        utility_labels_and_cmds,
+        vec![
+            ("Open Switcher", &TrayCommand::ShowMainWindow),
+            ("Settings…", &TrayCommand::OpenSettings),
+            ("Logs…", &TrayCommand::OpenLogs),
+            ("Check for Updates…", &TrayCommand::OpenCheckUpdate),
+            ("Quit", &TrayCommand::Quit),
+        ]
+    );
+
+    // Mode items must be disabled when uninitialized or busy.
+    for snap in [
+        uninit,
+        TraySnapshot {
+            busy: true,
+            ..active
+        },
+    ] {
+        let disabled_items = build_tray_menu_items(&snap);
+        for entry in disabled_items {
+            if let TrayMenuEntry::Action {
+                enabled,
+                command: TrayCommand::SelectMode(_),
+                ..
+            } = entry
+            {
+                assert!(!enabled);
+            }
+        }
+    }
+
+    // 2x1 8-bit RGBA PNG with pixels [0x11, 0x22, 0x33, 0x44] and [0xaa, 0xbb, 0xcc, 0xdd].
+    const PNG_2X1_RGBA: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0xf4,
+        0x22, 0x7f, 0x8a, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10,
+        0x54, 0x32, 0x76, 0x59, 0xb5, 0xfb, 0xcc, 0x5d, 0x00, 0x0b, 0x53, 0x03, 0xb9, 0x82, 0x9a,
+        0xa0, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let (w, h, argb) = decode_png_to_argb32(PNG_2X1_RGBA).expect("decode valid PNG");
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(argb, vec![0x44, 0x11, 0x22, 0x33, 0xdd, 0xaa, 0xbb, 0xcc]);
+    assert!(decode_png_to_argb32(b"not-a-png").is_err());
+
+    // Close guard truth table.
+    assert!(should_minimize_on_close(true, true));
+    assert!(!should_minimize_on_close(true, false));
+    assert!(!should_minimize_on_close(false, true));
+    assert!(!should_minimize_on_close(false, false));
+}
+
+#[test]
+fn autostart_render_and_atomic_sync_lifecycle() {
+    let exec_path = PathBuf::from("/home/u/.local/bin/asusfangui");
+    let icon_path = PathBuf::from("/home/u/.local/share/icons/hicolor/128x128/apps/asusfangui.png");
+
+    let desktop = render_autostart_desktop(&exec_path, &icon_path);
+    assert!(desktop.contains("[Desktop Entry]\n"));
+    assert!(desktop.contains("Exec=/home/u/.local/bin/asusfangui --minimized\n"));
+    assert!(
+        desktop.contains("Icon=/home/u/.local/share/icons/hicolor/128x128/apps/asusfangui.png\n")
+    );
+    assert!(desktop.contains("X-GNOME-Autostart-enabled=true\n"));
+
+    let tmp = TempTestDir::new("autostart");
+    let autostart_path = tmp.path().join("autostart").join("asusfangui.desktop");
+
+    // Enable creates parent dirs and writes mode 0644.
+    sync_autostart_file(&autostart_path, true, &exec_path, &icon_path).expect("enable autostart");
+    assert!(autostart_path.exists());
+    assert_eq!(fs::read_to_string(&autostart_path).expect("read"), desktop);
+    let mode = fs::metadata(&autostart_path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o644);
+
+    // Disable removes the file; disabling again when missing is Ok(()).
+    sync_autostart_file(&autostart_path, false, &exec_path, &icon_path).expect("disable");
+    assert!(!autostart_path.exists());
+    sync_autostart_file(&autostart_path, false, &exec_path, &icon_path)
+        .expect("disable idempotent");
+
+    // Verify resolve_autostart_path returns None or ends with autostart/asusfangui.desktop.
+    if let Some(resolved) = resolve_autostart_path() {
+        assert!(resolved.ends_with("autostart/asusfangui.desktop"));
+    }
 }

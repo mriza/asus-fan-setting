@@ -34,7 +34,8 @@ use crate::curve_editor::{
     factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
 };
 use crate::settings_store::{
-    save_settings, GuiSettings, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
+    load_settings, save_settings, GuiSettings, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
+    POLL_PRESETS,
 };
 use crate::views::{
     button_primary, button_secondary, CloseWindow, BG_BTN_PRIMARY, BG_CARD, BG_CARD_ALT,
@@ -413,6 +414,7 @@ impl SettingsView {
         let settings = GuiSettings {
             version: 1,
             poll_interval_secs: secs,
+            ..load_settings(&path)
         };
         match save_settings(&path, &settings) {
             Ok(()) => {

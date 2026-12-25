@@ -16,11 +16,19 @@ pub const POLL_PRESETS: [u64; 5] = [1, 2, 3, 5, 10];
 
 const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
+fn default_minimize_to_tray() -> bool {
+    true
+}
+
 /// User-local preferences persisted in `$XDG_CONFIG_HOME/asusfangui/settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuiSettings {
     pub version: u32,
     pub poll_interval_secs: u64,
+    #[serde(default = "default_minimize_to_tray")]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
 }
 
 impl Default for GuiSettings {
@@ -28,6 +36,8 @@ impl Default for GuiSettings {
         Self {
             version: SETTINGS_SCHEMA_VERSION,
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
+            minimize_to_tray: true,
+            start_minimized: false,
         }
     }
 }
@@ -36,22 +46,27 @@ fn clamp_poll_interval(secs: u64) -> u64 {
     secs.clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS)
 }
 
+/// Resolve an XDG config subpath (`$XDG_CONFIG_HOME/<subpath>` when non-empty and
+/// absolute, falling back to `$HOME/.config/<subpath>`).
+pub(crate) fn resolve_xdg_config_subpath(subpath: &[&str]) -> Option<PathBuf> {
+    let mut base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty() && p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    for segment in subpath {
+        base.push(segment);
+    }
+    Some(base)
+}
+
 /// Resolve `$XDG_CONFIG_HOME/asusfangui/settings.json` (if non-empty and absolute),
 /// falling back to `$HOME/.config/asusfangui/settings.json`.
 pub fn resolve_settings_path() -> Option<PathBuf> {
-    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
-        let xdg_path = PathBuf::from(xdg);
-        if !xdg_path.as_os_str().is_empty() && xdg_path.is_absolute() {
-            return Some(xdg_path.join("asusfangui").join("settings.json"));
-        }
-    }
-    let home = env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".config")
-            .join("asusfangui")
-            .join("settings.json"),
-    )
+    resolve_xdg_config_subpath(&["asusfangui", "settings.json"])
 }
 
 /// Load GUI settings from `path`, returning defaults when missing or corrupt
@@ -69,23 +84,29 @@ pub fn load_settings(path: &Path) -> GuiSettings {
 
 /// Atomically persist GUI settings to `path` with mode `0644`, clamping `poll_interval_secs`.
 pub fn save_settings(path: &Path, settings: &GuiSettings) -> io::Result<()> {
+    let normalized = GuiSettings {
+        version: settings.version,
+        poll_interval_secs: clamp_poll_interval(settings.poll_interval_secs),
+        minimize_to_tray: settings.minimize_to_tray,
+        start_minimized: settings.start_minimized,
+    };
+    let mut payload = serde_json::to_string_pretty(&normalized).map_err(io::Error::other)?;
+    payload.push('\n');
+    atomic_write_0644(path, payload.as_bytes())
+}
+
+/// Atomically write `payload` to `path` with mode `0o644`.
+pub(crate) fn atomic_write_0644(path: &Path, payload: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
-    let normalized = GuiSettings {
-        version: settings.version,
-        poll_interval_secs: clamp_poll_interval(settings.poll_interval_secs),
-    };
-    let mut payload = serde_json::to_string_pretty(&normalized).map_err(io::Error::other)?;
-    payload.push('\n');
-
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("settings.json");
+        .unwrap_or("file.tmp");
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -115,12 +136,12 @@ pub fn save_settings(path: &Path, settings: &GuiSettings) -> io::Result<()> {
     let (Some(tmp_path), Some(mut tmp_file)) = (tmp_path, tmp_file) else {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "failed to create unique temporary settings file",
+            "failed to create unique temporary file",
         ));
     };
 
     let write_result = (|| -> io::Result<()> {
-        tmp_file.write_all(payload.as_bytes())?;
+        tmp_file.write_all(payload)?;
         tmp_file.flush()?;
         tmp_file.sync_all()?;
         tmp_file.set_permissions(fs::Permissions::from_mode(0o644))?;
