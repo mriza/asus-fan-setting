@@ -1,6 +1,7 @@
 pub mod controller;
 pub mod curves;
 pub mod error;
+pub mod event_log;
 pub mod hwmon;
 pub mod power_mode;
 pub mod sensors;
