@@ -1,6 +1,6 @@
 //! Event-driven Power Mode and kernel hwmon drift watcher.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,66 @@ const DEFAULT_DBUS_COMMANDS: &[&[&str]] = &[
 ];
 
 const STOP_CHECK_SLICE: Duration = Duration::from_millis(50);
+
+/// Active status of the `asus-fan-watch.service` systemd unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceState {
+    Active,
+    Inactive,
+    Failed,
+    Unknown,
+}
+
+/// Map raw `systemctl is-active` output to a normalized `ServiceState`.
+pub fn parse_systemd_active_state(raw: &str) -> ServiceState {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "active" => ServiceState::Active,
+        "inactive" | "deactivating" => ServiceState::Inactive,
+        "failed" => ServiceState::Failed,
+        _ => ServiceState::Unknown,
+    }
+}
+
+/// Query systemd for `asus-fan-watch.service` active status with a 1-second timeout.
+pub fn read_watch_service_state() -> ServiceState {
+    let mut child = match Command::new("systemctl")
+        .args(["is-active", "asus-fan-watch.service"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return ServiceState::Unknown,
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_child(&mut child);
+                    return ServiceState::Unknown;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                terminate_child(&mut child);
+                return ServiceState::Unknown;
+            }
+        }
+    }
+
+    let Some(mut stdout) = child.stdout.take() else {
+        return ServiceState::Unknown;
+    };
+    let mut out = String::new();
+    if stdout.read_to_string(&mut out).is_err() {
+        return ServiceState::Unknown;
+    }
+    parse_systemd_active_state(&out)
+}
 
 fn command_in_path(name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {

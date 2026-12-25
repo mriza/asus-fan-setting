@@ -16,7 +16,7 @@ use asus_fan_core::hwmon::{
 use asus_fan_core::power_mode::normalize_power_mode;
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::state::StateStore;
-use asus_fan_core::watcher::FanWatcher;
+use asus_fan_core::watcher::{parse_systemd_active_state, FanWatcher, ServiceState};
 use asus_fan_core::APP_VERSION;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -1114,4 +1114,28 @@ fn watcher_dbus_warn_rules() {
     assert_eq!(warn_entries.len(), 1);
     assert_eq!(warn_entries[0].source, "watch");
     assert_eq!(warn_entries[0].action, "watch");
+}
+
+#[test]
+fn parse_systemd_active_state_maps_all_states() {
+    assert_eq!(parse_systemd_active_state("active"), ServiceState::Active);
+    assert_eq!(
+        parse_systemd_active_state("  ACTIVE\n"),
+        ServiceState::Active
+    );
+    assert_eq!(
+        parse_systemd_active_state("inactive"),
+        ServiceState::Inactive
+    );
+    assert_eq!(
+        parse_systemd_active_state("deactivating"),
+        ServiceState::Inactive
+    );
+    assert_eq!(parse_systemd_active_state("failed"), ServiceState::Failed);
+    assert_eq!(
+        parse_systemd_active_state("activating"),
+        ServiceState::Unknown
+    );
+    assert_eq!(parse_systemd_active_state("unknown"), ServiceState::Unknown);
+    assert_eq!(parse_systemd_active_state(""), ServiceState::Unknown);
 }

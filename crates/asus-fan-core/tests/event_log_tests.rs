@@ -4,8 +4,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use asus_fan_core::event_log::{EventLog, LogEntry, LogLevel, MAX_LOG_ENTRIES};
-use chrono::DateTime;
+use asus_fan_core::event_log::{
+    format_timestamp_local, format_timestamp_with_offset, EventLog, LogEntry, LogLevel,
+    MAX_LOG_ENTRIES,
+};
+use chrono::{DateTime, FixedOffset};
 use tempfile::TempDir;
 
 #[test]
@@ -176,4 +179,115 @@ fn append_on_unwritable_path_degrades_gracefully() {
     let log = EventLog::new(&blocker);
     log.append(LogLevel::Error, "cli", "setup", "Should not panic");
     assert_eq!(log.file_stamp(), None);
+}
+
+#[test]
+fn non_utf8_bytes_do_not_block_append_or_hide_valid_entries() {
+    let tmp = TempDir::new().unwrap();
+    let log = EventLog::new(tmp.path());
+
+    let first = serde_json::to_string(&LogEntry {
+        timestamp: "2026-12-25T08:00:00Z".to_string(),
+        level: LogLevel::Info,
+        source: "cli".to_string(),
+        action: "setup".to_string(),
+        message: "First valid entry".to_string(),
+    })
+    .unwrap();
+    let second = serde_json::to_string(&LogEntry {
+        timestamp: "2026-12-25T08:05:00Z".to_string(),
+        level: LogLevel::Warn,
+        source: "watch".to_string(),
+        action: "sync".to_string(),
+        message: "Second valid entry".to_string(),
+    })
+    .unwrap();
+
+    let mut raw = Vec::new();
+    raw.extend_from_slice(first.as_bytes());
+    raw.push(b'\n');
+    raw.extend_from_slice(b"\xff\xfe\n");
+    raw.extend_from_slice(second.as_bytes());
+    raw.push(b'\n');
+    fs::write(log.log_file(), raw).unwrap();
+
+    let before_append = log.read_recent(10);
+    assert_eq!(before_append.len(), 2);
+    assert_eq!(before_append[0].message, "Second valid entry");
+    assert_eq!(before_append[1].message, "First valid entry");
+
+    log.append(LogLevel::Info, "gui", "save-profile", "Third valid entry");
+
+    let after_append = log.read_recent(10);
+    assert_eq!(after_append.len(), 3);
+    assert_eq!(after_append[0].message, "Third valid entry");
+    assert_eq!(after_append[1].message, "Second valid entry");
+    assert_eq!(after_append[2].message, "First valid entry");
+
+    assert!(fs::read_to_string(log.log_file()).is_ok());
+}
+
+#[test]
+fn clear_empties_log_preserves_0644_and_updates_stamp() {
+    let tmp = TempDir::new().unwrap();
+    let log = EventLog::new(tmp.path());
+
+    log.append(LogLevel::Info, "cli", "setup", "Entry one");
+    log.append(LogLevel::Info, "cli", "set-mode", "Entry two");
+    let stamp_before = log.file_stamp().expect("stamp should exist before clear");
+    assert!(stamp_before.1 > 0);
+
+    log.clear().unwrap();
+
+    assert!(log.read_recent(10).is_empty());
+    assert!(fs::read(log.log_file()).unwrap().is_empty());
+    let mode = fs::metadata(log.log_file()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+    assert!(log.lock_file().exists());
+
+    let stamp_after = log.file_stamp().expect("stamp should exist after clear");
+    assert_eq!(stamp_after.1, 0);
+    assert_ne!(stamp_after.1, stamp_before.1);
+}
+
+#[test]
+fn format_timestamp_with_offset_handles_offsets_rollover_and_invalid() {
+    assert_eq!(
+        format_timestamp_with_offset(
+            "2026-12-31T20:30:05Z",
+            FixedOffset::east_opt(7 * 3600).unwrap()
+        ),
+        "2027-01-01 03:30:05"
+    );
+    assert_eq!(
+        format_timestamp_with_offset(
+            "2026-01-01T02:10:00Z",
+            FixedOffset::west_opt(5 * 3600).unwrap()
+        ),
+        "2025-12-31 21:10:00"
+    );
+    assert_eq!(
+        format_timestamp_with_offset("not-a-timestamp", FixedOffset::east_opt(0).unwrap()),
+        "not-a-timestamp"
+    );
+}
+
+#[test]
+fn format_timestamp_local_formats_valid_rfc3339_and_passes_through_invalid() {
+    let formatted = format_timestamp_local("2026-12-25T14:00:00Z");
+    assert_eq!(formatted.len(), 19);
+    let bytes = formatted.as_bytes();
+    assert_eq!(bytes[4], b'-');
+    assert_eq!(bytes[7], b'-');
+    assert_eq!(bytes[10], b' ');
+    assert_eq!(bytes[13], b':');
+    assert_eq!(bytes[16], b':');
+    assert!(formatted[..4].chars().all(|c| c.is_ascii_digit()));
+    assert!(formatted[5..7].chars().all(|c| c.is_ascii_digit()));
+    assert!(formatted[8..10].chars().all(|c| c.is_ascii_digit()));
+    assert!(formatted[11..13].chars().all(|c| c.is_ascii_digit()));
+    assert!(formatted[14..16].chars().all(|c| c.is_ascii_digit()));
+    assert!(formatted[17..19].chars().all(|c| c.is_ascii_digit()));
+
+    assert_eq!(format_timestamp_local("bad"), "bad");
 }

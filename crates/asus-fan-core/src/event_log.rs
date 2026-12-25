@@ -7,9 +7,11 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
+
+use crate::error::AsusFanError;
 
 pub const MAX_LOG_ENTRIES: usize = 300;
 
@@ -91,6 +93,17 @@ impl EventLog {
         }
     }
 
+    fn write_atomic_0644(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut tmp = NamedTempFile::new_in(&self.state_dir)?;
+        tmp.write_all(bytes)?;
+        tmp.flush()?;
+        tmp.as_file().sync_all()?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))?;
+        tmp.persist(self.log_file()).map_err(|err| err.error)?;
+        Ok(())
+    }
+
     fn try_append(
         &self,
         level: LogLevel,
@@ -100,12 +113,10 @@ impl EventLog {
     ) -> io::Result<()> {
         let _guard = self.acquire_lock()?;
 
-        let mut lines: Vec<String> = match fs::read_to_string(self.log_file()) {
-            Ok(raw) => raw
+        let mut lines: Vec<String> = match fs::read(self.log_file()) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes)
                 .lines()
-                .filter(|line| {
-                    !line.trim().is_empty() && serde_json::from_str::<LogEntry>(line).is_ok()
-                })
+                .filter(|line| serde_json::from_str::<LogEntry>(line).is_ok())
                 .map(str::to_string)
                 .collect(),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -130,14 +141,7 @@ impl EventLog {
         let mut payload = lines.join("\n");
         payload.push('\n');
 
-        let mut tmp = NamedTempFile::new_in(&self.state_dir)?;
-        tmp.write_all(payload.as_bytes())?;
-        tmp.flush()?;
-        tmp.as_file().sync_all()?;
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
-        tmp.persist(self.log_file()).map_err(|err| err.error)?;
-        Ok(())
+        self.write_atomic_0644(payload.as_bytes())
     }
 
     /// Best-effort append of a new event entry, bounded to `MAX_LOG_ENTRIES`.
@@ -152,14 +156,22 @@ impl EventLog {
         }
     }
 
+    /// Atomically truncate `events.log` to empty under `.events.lock` while preserving `0o644`.
+    pub fn clear(&self) -> Result<(), AsusFanError> {
+        let _guard = self.acquire_lock()?;
+        self.write_atomic_0644(b"")?;
+        Ok(())
+    }
+
     /// Lock-free read of up to `limit` newest entries (newest first), skipping malformed lines.
     pub fn read_recent(&self, limit: usize) -> Vec<LogEntry> {
         if limit == 0 {
             return Vec::new();
         }
-        let Ok(raw) = fs::read_to_string(self.log_file()) else {
+        let Ok(bytes) = fs::read(self.log_file()) else {
             return Vec::new();
         };
+        let raw = String::from_utf8_lossy(&bytes);
         raw.lines()
             .rev()
             .filter(|line| !line.trim().is_empty())
@@ -174,4 +186,25 @@ impl EventLog {
         let modified = meta.modified().ok()?;
         Some((modified, meta.len()))
     }
+}
+
+/// Format an RFC 3339 timestamp string using a fixed UTC offset as `YYYY-MM-DD HH:MM:SS`.
+/// Returns the original input unchanged if it cannot be parsed as RFC 3339.
+pub fn format_timestamp_with_offset(rfc3339: &str, offset: FixedOffset) -> String {
+    let Ok(dt) = DateTime::parse_from_rfc3339(rfc3339) else {
+        return rfc3339.to_string();
+    };
+    dt.with_timezone(&offset)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// Format an RFC 3339 timestamp string in the system's local timezone at that instant.
+/// Returns the original input unchanged if it cannot be parsed as RFC 3339.
+pub fn format_timestamp_local(rfc3339: &str) -> String {
+    let Ok(dt) = DateTime::parse_from_rfc3339(rfc3339) else {
+        return rfc3339.to_string();
+    };
+    let offset = Local.offset_from_utc_datetime(&dt.naive_utc()).fix();
+    format_timestamp_with_offset(rfc3339, offset)
 }
