@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 
-use crate::curves::{validate_curve, ProfileCurves, CUSTOM_PROFILE_NAMES};
+use crate::curves::{
+    validate_curve, ProfileCurves, ALL_CUSTOM_PROFILE_NAMES, BUILTIN_CUSTOM_PROFILES,
+    EDITABLE_PROFILE_NAMES,
+};
 use crate::error::AsusFanError;
 use crate::hwmon::sort_channel_names;
 use crate::power_mode::USER_MODES;
@@ -32,7 +35,7 @@ pub struct FactoryDefault {
     pub curves: BTreeMap<String, Vec<(i32, i32)>>,
 }
 
-/// Persisted custom (`quiet`, `balanced`, `performance`) fan curve profiles.
+/// Persisted custom (`quiet`, `balanced`, `performance`, `user1`, `user2`) fan curve profiles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfilesState {
     pub version: u32,
@@ -300,7 +303,7 @@ impl StateStore {
         let mut serialized_profiles: ProfileCurves = BTreeMap::new();
         let mut expected_channels: Option<Vec<String>> = None;
 
-        for name in CUSTOM_PROFILE_NAMES {
+        for name in ALL_CUSTOM_PROFILE_NAMES {
             let Some(ch_map) = profiles.get(name) else {
                 return Err(AsusFanError::InvalidCurve(format!(
                     "Missing profile '{name}'"
@@ -338,6 +341,8 @@ impl StateStore {
     }
 
     /// Load and validate `profiles.json`.
+    /// For backward compatibility with legacy v0.2/v0.3.0 files lacking `user1`/`user2`,
+    /// missing editable slots are synthesized in memory from `balanced` and `performance`.
     pub fn load_profiles(&self) -> Result<ProfilesState, AsusFanError> {
         let data = read_json_object(&self.profiles_file())?;
         let profiles_obj = data
@@ -348,7 +353,7 @@ impl StateStore {
         let mut validated = BTreeMap::new();
         let mut expected_channels: Option<Vec<String>> = None;
 
-        for name in CUSTOM_PROFILE_NAMES {
+        for name in BUILTIN_CUSTOM_PROFILES {
             let profile_map = profiles_obj
                 .get(name)
                 .and_then(|v| v.as_object())
@@ -373,6 +378,35 @@ impl StateStore {
                 validated_channels.insert(ch.clone(), parse_curve_value(&profile_map[ch])?);
             }
             validated.insert(name.to_string(), validated_channels);
+        }
+
+        let expected = expected_channels.as_deref().unwrap_or(&[]);
+        for name in EDITABLE_PROFILE_NAMES {
+            if let Some(val) = profiles_obj.get(name) {
+                let profile_map = val.as_object().ok_or_else(|| {
+                    AsusFanError::InvalidCurve(format!(
+                        "Profile '{name}' in profiles.json must be an object"
+                    ))
+                })?;
+                let ch_keys = extract_channel_keys(profile_map.keys())?;
+                if ch_keys != expected {
+                    return Err(AsusFanError::InvalidCurve(format!(
+                        "Channel mismatch in profile '{name}': {ch_keys:?} != {expected:?}"
+                    )));
+                }
+                let mut validated_channels = BTreeMap::new();
+                for ch in &ch_keys {
+                    validated_channels.insert(ch.clone(), parse_curve_value(&profile_map[ch])?);
+                }
+                validated.insert(name.to_string(), validated_channels);
+            } else {
+                let seed = if name == "user1" {
+                    "balanced"
+                } else {
+                    "performance"
+                };
+                validated.insert(name.to_string(), validated[seed].clone());
+            }
         }
 
         let version = data

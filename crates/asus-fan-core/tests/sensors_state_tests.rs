@@ -165,7 +165,10 @@ fn state_atomic_roundtrip_and_clear_preserves_factory() {
     assert!(!store.is_initialized());
 
     let mut profiles = BTreeMap::new();
-    for (idx, name) in ["quiet", "balanced", "performance"].iter().enumerate() {
+    for (idx, name) in ["quiet", "balanced", "performance", "user1", "user2"]
+        .iter()
+        .enumerate()
+    {
         let mut ch_map = BTreeMap::new();
         ch_map.insert("pwm1".to_string(), sample_curve(30, 10 + (idx as i32) * 15));
         ch_map.insert("pwm2".to_string(), sample_curve(30, 15 + (idx as i32) * 15));
@@ -235,7 +238,7 @@ fn state_supports_single_and_three_fan_and_rejects_mismatch() {
 
     // Single-fan (pwm1 only)
     let mut single_profiles = BTreeMap::new();
-    for name in ["quiet", "balanced", "performance"] {
+    for name in ["quiet", "balanced", "performance", "user1", "user2"] {
         let mut ch_map = BTreeMap::new();
         ch_map.insert("pwm1".to_string(), sample_curve(30, 20));
         single_profiles.insert(name.to_string(), ch_map);
@@ -245,7 +248,7 @@ fn state_supports_single_and_three_fan_and_rejects_mismatch() {
 
     // Three-fan (pwm1, pwm2, pwm3)
     let mut three_profiles = BTreeMap::new();
-    for name in ["quiet", "balanced", "performance"] {
+    for name in ["quiet", "balanced", "performance", "user1", "user2"] {
         let mut ch_map = BTreeMap::new();
         ch_map.insert("pwm1".to_string(), sample_curve(30, 15));
         ch_map.insert("pwm2".to_string(), sample_curve(30, 20));
@@ -264,6 +267,101 @@ fn state_supports_single_and_three_fan_and_rejects_mismatch() {
     // Invalid user mode is rejected
     let mode_err = store.save_config("turbo").unwrap_err();
     assert!(matches!(mode_err, AsusFanError::InvalidMode(_)));
+}
+
+#[test]
+fn state_loads_legacy_v03_profiles_without_user_slots() {
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let legacy_json = r#"{
+  "version": 1,
+  "generated_at": "2026-06-01T00:00:00+00:00",
+  "channels": ["pwm1", "pwm2"],
+  "profiles": {
+    "quiet": {
+      "pwm1": [[30, 0], [40, 15], [50, 35], [60, 55], [70, 75], [80, 110], [85, 170], [90, 230]],
+      "pwm2": [[30, 0], [40, 20], [50, 40], [60, 60], [70, 80], [80, 120], [85, 180], [90, 235]]
+    },
+    "balanced": {
+      "pwm1": [[30, 51], [40, 71], [50, 97], [60, 128], [70, 166], [80, 199], [85, 230], [90, 255]],
+      "pwm2": [[30, 51], [40, 71], [50, 97], [60, 133], [70, 173], [80, 204], [85, 235], [90, 255]]
+    },
+    "performance": {
+      "pwm1": [[30, 77], [40, 107], [50, 140], [60, 173], [70, 204], [80, 230], [85, 245], [90, 255]],
+      "pwm2": [[30, 77], [40, 107], [50, 148], [60, 179], [70, 209], [80, 235], [85, 250], [90, 255]]
+    }
+  }
+}
+"#;
+    let profiles_path = state_dir.join("profiles.json");
+    write_file(&profiles_path, legacy_json);
+
+    let store = StateStore::new(&state_dir);
+    let loaded = store.load_profiles().unwrap();
+    assert_eq!(loaded.profiles.len(), 5);
+    assert_eq!(loaded.profiles["user1"], loaded.profiles["balanced"]);
+    assert_eq!(loaded.profiles["user2"], loaded.profiles["performance"]);
+
+    // Present invalid user1 curve fails validation.
+    let bad_user1 = r#"{
+  "version": 1,
+  "generated_at": "2026-06-01T00:00:00+00:00",
+  "channels": ["pwm1", "pwm2"],
+  "profiles": {
+    "quiet": {
+      "pwm1": [[30, 0], [40, 15], [50, 35], [60, 55], [70, 75], [80, 110], [85, 170], [90, 230]],
+      "pwm2": [[30, 0], [40, 20], [50, 40], [60, 60], [70, 80], [80, 120], [85, 180], [90, 235]]
+    },
+    "balanced": {
+      "pwm1": [[30, 51], [40, 71], [50, 97], [60, 128], [70, 166], [80, 199], [85, 230], [90, 255]],
+      "pwm2": [[30, 51], [40, 71], [50, 97], [60, 133], [70, 173], [80, 204], [85, 235], [90, 255]]
+    },
+    "performance": {
+      "pwm1": [[30, 77], [40, 107], [50, 140], [60, 173], [70, 204], [80, 230], [85, 245], [90, 255]],
+      "pwm2": [[30, 77], [40, 107], [50, 148], [60, 179], [70, 209], [80, 235], [85, 250], [90, 255]]
+    },
+    "user1": {
+      "pwm1": [[30, 100], [40, 50], [50, 97], [60, 128], [70, 166], [80, 199], [85, 230], [90, 255]],
+      "pwm2": [[30, 51], [40, 71], [50, 97], [60, 133], [70, 173], [80, 204], [85, 235], [90, 255]]
+    }
+  }
+}
+"#;
+    write_file(&profiles_path, bad_user1);
+    assert!(matches!(
+        store.load_profiles().unwrap_err(),
+        AsusFanError::InvalidCurve(_)
+    ));
+
+    // Present user2 with mismatched channels fails validation.
+    let bad_user2 = r#"{
+  "version": 1,
+  "generated_at": "2026-06-01T00:00:00+00:00",
+  "channels": ["pwm1", "pwm2"],
+  "profiles": {
+    "quiet": {
+      "pwm1": [[30, 0], [40, 15], [50, 35], [60, 55], [70, 75], [80, 110], [85, 170], [90, 230]],
+      "pwm2": [[30, 0], [40, 20], [50, 40], [60, 60], [70, 80], [80, 120], [85, 180], [90, 235]]
+    },
+    "balanced": {
+      "pwm1": [[30, 51], [40, 71], [50, 97], [60, 128], [70, 166], [80, 199], [85, 230], [90, 255]],
+      "pwm2": [[30, 51], [40, 71], [50, 97], [60, 133], [70, 173], [80, 204], [85, 235], [90, 255]]
+    },
+    "performance": {
+      "pwm1": [[30, 77], [40, 107], [50, 140], [60, 173], [70, 204], [80, 230], [85, 245], [90, 255]],
+      "pwm2": [[30, 77], [40, 107], [50, 148], [60, 179], [70, 209], [80, 235], [85, 250], [90, 255]]
+    },
+    "user2": {
+      "pwm1": [[30, 77], [40, 107], [50, 140], [60, 173], [70, 204], [80, 230], [85, 245], [90, 255]]
+    }
+  }
+}
+"#;
+    write_file(&profiles_path, bad_user2);
+    assert!(matches!(
+        store.load_profiles().unwrap_err(),
+        AsusFanError::InvalidCurve(_)
+    ));
 }
 
 #[test]

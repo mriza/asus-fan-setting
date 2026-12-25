@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::curves::{
-    generate_custom_profiles, pwm_to_pct, validate_curve, ProfileCurves, CUSTOM_PROFILE_NAMES,
+    generate_custom_profiles, pwm_to_pct, validate_curve, ProfileCurves, ALL_CUSTOM_PROFILE_NAMES,
 };
 use crate::error::AsusFanError;
 use crate::hwmon::{
@@ -397,7 +397,7 @@ impl FanController {
                         "factory".to_string(),
                         format_curve_map(&factory_data.curves, &curve_channels),
                     );
-                    for name in CUSTOM_PROFILE_NAMES {
+                    for name in ALL_CUSTOM_PROFILE_NAMES {
                         if let Some(profile_map) = profiles_data.profiles.get(name) {
                             curves_payload.insert(
                                 name.to_string(),

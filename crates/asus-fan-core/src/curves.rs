@@ -5,8 +5,18 @@ use std::collections::BTreeMap;
 use crate::error::AsusFanError;
 use crate::hwmon::POINT_COUNT;
 
-pub const PROFILE_NAMES: [&str; 4] = ["factory", "quiet", "balanced", "performance"];
-pub const CUSTOM_PROFILE_NAMES: [&str; 3] = ["quiet", "balanced", "performance"];
+pub const PROFILE_NAMES: [&str; 6] = [
+    "factory",
+    "quiet",
+    "balanced",
+    "performance",
+    "user1",
+    "user2",
+];
+pub const BUILTIN_CUSTOM_PROFILES: [&str; 3] = ["quiet", "balanced", "performance"];
+pub const EDITABLE_PROFILE_NAMES: [&str; 2] = ["user1", "user2"];
+pub const ALL_CUSTOM_PROFILE_NAMES: [&str; 5] =
+    ["quiet", "balanced", "performance", "user1", "user2"];
 
 pub type ChannelCurves = BTreeMap<String, Vec<(i32, i32)>>;
 pub type ProfileCurves = BTreeMap<String, ChannelCurves>;
@@ -262,7 +272,37 @@ fn enforce_monotonic(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
     result
 }
 
-/// Generate `quiet`, `balanced`, and `performance` profiles for all detected `pwm<N>` channels.
+/// Return the smallest integer percentage (`0..=100`) whose rounded PWM is `>= floor_pwm`.
+pub fn min_allowed_pct_for_pwm(floor_pwm: i32) -> i32 {
+    let clamped = floor_pwm.clamp(0, 255);
+    (0..=100)
+        .find(|&pct| (pct * 255 + 50) / 100 >= clamped)
+        .unwrap_or(100)
+}
+
+/// Validate a candidate 8-point curve and enforce that every point meets or exceeds
+/// the interpolated `factory_curve` PWM floor.
+pub fn validate_curve_above_factory(
+    candidate: &[(i32, i32)],
+    factory_curve: &[(i32, i32)],
+) -> Result<Vec<(i32, i32)>, AsusFanError> {
+    let normalized = validate_curve(candidate)?;
+    let validated_factory = validate_curve(factory_curve)?;
+
+    for (idx, &(t, p)) in normalized.iter().enumerate() {
+        let floor = interpolate_pwm(&validated_factory, t)?;
+        if p < floor {
+            return Err(AsusFanError::InvalidCurve(format!(
+                "Point #{} ({t}°C) PWM {p} is below Factory Default floor {floor}",
+                idx + 1
+            )));
+        }
+    }
+    Ok(normalized)
+}
+
+/// Generate `quiet`, `balanced`, `performance`, `user1`, and `user2` profiles for all
+/// detected `pwm<N>` channels. `user1` is seeded from `balanced` and `user2` from `performance`.
 pub fn generate_custom_profiles(
     factory_curves: &ChannelCurves,
 ) -> Result<ProfileCurves, AsusFanError> {
@@ -316,9 +356,14 @@ pub fn generate_custom_profiles(
         performance.insert(ch.clone(), validate_curve(&enforce_monotonic(&perf_raw))?);
     }
 
+    let user1 = balanced.clone();
+    let user2 = performance.clone();
+
     Ok(BTreeMap::from([
         ("quiet".to_string(), quiet),
         ("balanced".to_string(), balanced),
         ("performance".to_string(), performance),
+        ("user1".to_string(), user1),
+        ("user2".to_string(), user2),
     ]))
 }

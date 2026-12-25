@@ -10,7 +10,16 @@ use std::time::{Duration, Instant};
 use crate::error::AsusFanError;
 use crate::hwmon::read_text_safe;
 
-pub const USER_MODES: [&str; 5] = ["factory", "auto", "quiet", "balanced", "performance"];
+pub const USER_MODES: [&str; 7] = [
+    "factory",
+    "auto",
+    "quiet",
+    "balanced",
+    "performance",
+    "user1",
+    "user2",
+];
+pub const MANUAL_PROFILE_NAMES: [&str; 5] = ["quiet", "balanced", "performance", "user1", "user2"];
 pub const SYSTEM_POWER_MODES: [&str; 3] = ["quiet", "balanced", "performance"];
 
 const QUIET_TOKENS: &[&str] = &[
@@ -183,7 +192,8 @@ pub fn read_system_power_mode(
     ("balanced".to_string(), "fallback:default".to_string())
 }
 
-/// Resolve active fan curve profile (`"factory"`, `"quiet"`, `"balanced"`, or `"performance"`).
+/// Resolve active fan curve profile (`"factory"`, `"quiet"`, `"balanced"`, `"performance"`,
+/// `"user1"`, or `"user2"`).
 pub fn resolve_target_profile(
     user_mode: &str,
     system_power_mode: &str,

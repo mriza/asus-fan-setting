@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use asus_fan_core::curves::{
-    base_curve_for_channel, generate_custom_profiles, interpolate_pwm, pct_to_pwm, pwm_to_pct,
-    validate_curve, CUSTOM_PROFILE_NAMES, PROFILE_NAMES,
+    base_curve_for_channel, generate_custom_profiles, interpolate_pwm, min_allowed_pct_for_pwm,
+    pct_to_pwm, pwm_to_pct, validate_curve, validate_curve_above_factory, ALL_CUSTOM_PROFILE_NAMES,
+    BUILTIN_CUSTOM_PROFILES, EDITABLE_PROFILE_NAMES, PROFILE_NAMES,
 };
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::power_mode::{
     display_power_mode_label, normalize_power_mode, read_system_power_mode, resolve_target_profile,
-    SYSTEM_POWER_MODES, USER_MODES,
+    MANUAL_PROFILE_NAMES, SYSTEM_POWER_MODES, USER_MODES,
 };
 use tempfile::TempDir;
 
@@ -16,9 +17,24 @@ use tempfile::TempDir;
 fn profile_constants_and_base_tables_match_spec() {
     assert_eq!(
         PROFILE_NAMES,
-        ["factory", "quiet", "balanced", "performance"]
+        [
+            "factory",
+            "quiet",
+            "balanced",
+            "performance",
+            "user1",
+            "user2",
+        ]
     );
-    assert_eq!(CUSTOM_PROFILE_NAMES, ["quiet", "balanced", "performance"]);
+    assert_eq!(
+        BUILTIN_CUSTOM_PROFILES,
+        ["quiet", "balanced", "performance"]
+    );
+    assert_eq!(EDITABLE_PROFILE_NAMES, ["user1", "user2"]);
+    assert_eq!(
+        ALL_CUSTOM_PROFILE_NAMES,
+        ["quiet", "balanced", "performance", "user1", "user2"]
+    );
 
     let expected_quiet_pwm1 = [
         (30, 0),
@@ -338,7 +354,7 @@ fn generate_custom_profiles_ga401iv_and_auto_lift() {
     ]);
 
     let profiles = generate_custom_profiles(&ga401iv_factory).unwrap();
-    assert_eq!(profiles.len(), 3);
+    assert_eq!(profiles.len(), 5);
     for ch in ["pwm1", "pwm2"] {
         let expected_quiet: Vec<(i32, i32)> = base_curve_for_channel("quiet", ch)
             .unwrap()
@@ -415,7 +431,7 @@ fn generate_custom_profiles_fan_counts_and_empty_error() {
     let one_fan =
         generate_custom_profiles(&BTreeMap::from([("pwm1".to_string(), base_fac.clone())]))
             .unwrap();
-    for prof in CUSTOM_PROFILE_NAMES {
+    for prof in ALL_CUSTOM_PROFILE_NAMES {
         assert_eq!(
             one_fan[prof].keys().cloned().collect::<Vec<_>>(),
             vec!["pwm1"]
@@ -428,7 +444,7 @@ fn generate_custom_profiles_fan_counts_and_empty_error() {
         ("pwm3".to_string(), base_fac.clone()),
     ]))
     .unwrap();
-    for prof in CUSTOM_PROFILE_NAMES {
+    for prof in ALL_CUSTOM_PROFILE_NAMES {
         assert_eq!(
             three_fan[prof].keys().cloned().collect::<Vec<_>>(),
             vec!["pwm1", "pwm2", "pwm3"]
@@ -443,7 +459,7 @@ fn generate_custom_profiles_fan_counts_and_empty_error() {
         ("pwm4".to_string(), base_fac),
     ]))
     .unwrap();
-    for prof in CUSTOM_PROFILE_NAMES {
+    for prof in ALL_CUSTOM_PROFILE_NAMES {
         assert_eq!(four_fan[prof]["pwm4"], four_fan[prof]["pwm3"]);
     }
 
@@ -540,7 +556,19 @@ fn read_system_power_mode_precedence_and_read_only() {
 fn resolve_target_profile_matrix_and_invalid_mode() {
     assert_eq!(
         USER_MODES,
-        ["factory", "auto", "quiet", "balanced", "performance"]
+        [
+            "factory",
+            "auto",
+            "quiet",
+            "balanced",
+            "performance",
+            "user1",
+            "user2",
+        ]
+    );
+    assert_eq!(
+        MANUAL_PROFILE_NAMES,
+        ["quiet", "balanced", "performance", "user1", "user2"]
     );
     assert_eq!(SYSTEM_POWER_MODES, ["quiet", "balanced", "performance"]);
 
@@ -569,4 +597,150 @@ fn resolve_target_profile_matrix_and_invalid_mode() {
         resolve_target_profile("turbo", "balanced"),
         Err(AsusFanError::InvalidMode(_))
     ));
+}
+
+#[test]
+fn generate_custom_profiles_seeds_user1_and_user2() {
+    let base_fac = vec![
+        (20, 28),
+        (48, 40),
+        (51, 48),
+        (54, 58),
+        (57, 71),
+        (61, 102),
+        (65, 119),
+        (98, 135),
+    ];
+    let fixtures = [
+        BTreeMap::from([("pwm1".to_string(), base_fac.clone())]),
+        BTreeMap::from([
+            ("pwm1".to_string(), base_fac.clone()),
+            ("pwm2".to_string(), base_fac.clone()),
+        ]),
+        BTreeMap::from([
+            ("pwm1".to_string(), base_fac.clone()),
+            ("pwm2".to_string(), base_fac.clone()),
+            ("pwm3".to_string(), base_fac),
+        ]),
+    ];
+
+    for fixture in fixtures {
+        let profiles = generate_custom_profiles(&fixture).unwrap();
+        assert_eq!(profiles["user1"], profiles["balanced"]);
+        assert_eq!(profiles["user2"], profiles["performance"]);
+    }
+}
+
+#[test]
+fn validate_curve_above_factory_enforces_strict_floor() {
+    let factory = vec![
+        (30, 50),
+        (40, 70),
+        (50, 100),
+        (60, 130),
+        (70, 160),
+        (80, 195),
+        (85, 220),
+        (95, 255),
+    ];
+
+    // Exact factory curve succeeds.
+    assert_eq!(
+        validate_curve_above_factory(&factory, &factory).unwrap(),
+        factory
+    );
+
+    // 1 PWM below factory at any point returns InvalidCurve mentioning point index and floor.
+    for idx in 0..factory.len() {
+        let mut candidate = factory.clone();
+        let floor = candidate[idx].1;
+        candidate[idx].1 = floor - 1;
+        let err = validate_curve_above_factory(&candidate, &factory).unwrap_err();
+        match err {
+            AsusFanError::InvalidCurve(msg) => {
+                assert!(
+                    msg.contains(&format!("#{}", idx + 1)),
+                    "missing point index #{} in {msg:?}",
+                    idx + 1
+                );
+                assert!(
+                    msg.contains(&floor.to_string()),
+                    "missing floor {floor} in {msg:?}"
+                );
+            }
+            other => panic!("expected InvalidCurve, got {other:?}"),
+        }
+    }
+
+    // Non-monotonic candidate fails.
+    let mut non_mono = factory.clone();
+    non_mono[4].1 = non_mono[3].1 - 1;
+    assert!(matches!(
+        validate_curve_above_factory(&non_mono, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Duplicate-temp factory curve uses highest PWM at that exact temp.
+    let dup_factory = vec![
+        (30, 50),
+        (50, 120),
+        (50, 160),
+        (60, 180),
+        (70, 200),
+        (80, 220),
+        (85, 240),
+        (95, 255),
+    ];
+    let mut dup_below = vec![
+        (30, 50),
+        (50, 159),
+        (55, 175),
+        (60, 180),
+        (70, 200),
+        (80, 220),
+        (85, 240),
+        (95, 255),
+    ];
+    let err = validate_curve_above_factory(&dup_below, &dup_factory).unwrap_err();
+    match err {
+        AsusFanError::InvalidCurve(msg) => {
+            assert!(msg.contains("#2"), "missing point index #2 in {msg:?}");
+            assert!(msg.contains("160"), "missing floor 160 in {msg:?}");
+        }
+        other => panic!("expected InvalidCurve, got {other:?}"),
+    }
+    dup_below[1].1 = 160;
+    assert!(validate_curve_above_factory(&dup_below, &dup_factory).is_ok());
+}
+
+#[test]
+fn min_allowed_pct_for_pwm_avoids_rounding_drop() {
+    for floor in 0..=255 {
+        let min_pct = min_allowed_pct_for_pwm(floor);
+        assert!(
+            (0..=100).contains(&min_pct),
+            "min_pct out of range for floor {floor}: {min_pct}"
+        );
+        assert!(
+            pct_to_pwm(min_pct).unwrap() >= floor,
+            "pct_to_pwm({min_pct}) < {floor}"
+        );
+        if min_pct > 0 {
+            assert!(
+                pct_to_pwm(min_pct - 1).unwrap() < floor,
+                "min_pct {min_pct} not minimal for floor {floor}"
+            );
+        }
+    }
+
+    assert_eq!(min_allowed_pct_for_pwm(195), 77);
+    assert_eq!(min_allowed_pct_for_pwm(210), 83);
+}
+
+#[test]
+fn resolve_target_profile_supports_user1_and_user2() {
+    for sys_mode in SYSTEM_POWER_MODES {
+        assert_eq!(resolve_target_profile("user1", sys_mode).unwrap(), "user1");
+        assert_eq!(resolve_target_profile("user2", sys_mode).unwrap(), "user2");
+    }
 }
