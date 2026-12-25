@@ -156,6 +156,8 @@ url=""
 proto=""
 proto_redir=""
 tlsv12=0
+connect_timeout=""
+max_time=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o)
@@ -177,6 +179,14 @@ while [[ $# -gt 0 ]]; do
       tlsv12=1
       shift
       ;;
+    --connect-timeout)
+      connect_timeout="$2"
+      shift 2
+      ;;
+    --max-time)
+      max_time="$2"
+      shift 2
+      ;;
     -f|-s|-S|-L|-fsSL)
       shift
       ;;
@@ -192,6 +202,10 @@ done
 if [[ "$proto" != "=https" || "$proto_redir" != "=https" || "$tlsv12" -ne 1 ]]; then
   echo "Missing strict HTTPS flags on curl: proto=$proto proto_redir=$proto_redir tlsv12=$tlsv12" >&2
   exit 23
+fi
+if [[ ! "$connect_timeout" =~ ^[0-9]+$ || "$connect_timeout" -le 0 || ! "$max_time" =~ ^[0-9]+$ || "$max_time" -le 0 ]]; then
+  echo "Missing timeout flags on curl: connect_timeout=$connect_timeout max_time=$max_time" >&2
+  exit 24
 fi
 src=""
 if [[ "$url" == *"/releases/latest" ]]; then
@@ -323,6 +337,18 @@ fn install_sh_has_no_distro_package_managers_python_or_piped_exec_sudo() {
     assert!(content.contains("visudo -cf"));
     assert!(content.contains("--from-updater"));
     assert!(content.contains("--proto-redir '=https'"));
+
+    let curl_lines: Vec<&str> = content
+        .lines()
+        .filter(|line| line.contains("curl "))
+        .collect();
+    assert_eq!(curl_lines.len(), 3, "expected 3 curl invocations in install.sh");
+    for line in curl_lines {
+        assert!(
+            line.contains("--connect-timeout 15") && line.contains("--max-time "),
+            "curl invocation missing timeout flags: {line}"
+        );
+    }
 }
 
 #[test]

@@ -123,7 +123,7 @@ download_and_verify_release() {
         tag="$(validate_tag "$ASUS_FAN_VERSION")"
     else
         local release_json raw_tag
-        release_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -H "Accept: application/vnd.github+json" "$GITHUB_LATEST_API")" \
+        release_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 30 -H "Accept: application/vnd.github+json" "$GITHUB_LATEST_API")" \
             || die "Failed to query latest GitHub Release."
         raw_tag="$(printf '%s\n' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | cut -d'"' -f4 || true)"
         [[ -n "$raw_tag" ]] || die "Failed to parse tag_name from GitHub Release response."
@@ -136,9 +136,9 @@ download_and_verify_release() {
     local tarball_file="${WORK_DIR}/${asset_name}"
 
     log_info "==> Downloading ${asset_name} and SHA256SUMS.txt (${tag})..."
-    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$checksums_file" "${base_url}/SHA256SUMS.txt" \
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 30 -o "$checksums_file" "${base_url}/SHA256SUMS.txt" \
         || die "Failed to download SHA256SUMS.txt for ${tag}."
-    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$tarball_file" "${base_url}/${asset_name}" \
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 -o "$tarball_file" "${base_url}/${asset_name}" \
         || die "Failed to download ${asset_name}."
 
     local expected_digest
