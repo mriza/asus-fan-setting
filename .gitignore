@@ -1,19 +1,6 @@
-# Python bytecode and build artifacts
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-build/
-dist/
-
-# Virtual environments & caches
-.venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
+# Rust and release build artifacts
+/target/
+/dist/
 
 # Local verification scratch & vendored skills
 .100x/
@@ -25,6 +12,3 @@ htmlcov/
 *.swp
 *~
 .DS_Store
-
-# Rust build artifacts
-/target/

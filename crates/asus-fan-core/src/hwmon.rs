@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::AsusFanError;
 
 pub const POINT_COUNT: usize = 8;
-pub const DEFAULT_CHANNELS: &[&str] = &["pwm1", "pwm2"];
 
 /// Resolved sysfs hwmon directories, detected temperature scale, and PWM channels.
 #[derive(Debug, Clone, PartialEq, Eq)]

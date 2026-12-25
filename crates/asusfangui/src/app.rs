@@ -25,8 +25,8 @@ pub const WINDOW_TITLE: &str = "ASUS Fan Curve Switcher";
 pub const WINDOW_WIDTH_PX: f32 = 500.0;
 pub const WINDOW_MIN_HEIGHT_PX: f32 = 340.0;
 pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 760.0;
-pub const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
-pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -44,15 +44,6 @@ pub const MODE_OPTIONS: [(&str, &str); 5] = [
     ("performance", "Performance — Manual lock (maximum cooling)"),
 ];
 
-/// Return the display label for a user mode id.
-pub fn mode_label(mode: &str) -> &'static str {
-    MODE_OPTIONS
-        .iter()
-        .find(|(id, _)| *id == mode)
-        .map(|(_, label)| *label)
-        .unwrap_or(MODE_OPTIONS[0].1)
-}
-
 /// Format GPU temperatures cleanly, preserving battery-safe sleeping state copy.
 pub fn format_gpu_temp(temps: &Temperatures) -> String {
     match (temps.dgpu_c, temps.igpu_c, temps.dgpu_state.as_str()) {
@@ -66,7 +57,7 @@ pub fn format_gpu_temp(temps: &Temperatures) -> String {
 }
 
 /// Short human-readable label for a fan channel name.
-pub fn channel_short_label(channel: &str) -> String {
+fn channel_short_label(channel: &str) -> String {
     match channel {
         "pwm1" => "CPU".to_string(),
         "pwm2" => "GPU".to_string(),
@@ -226,7 +217,7 @@ fn installed_icon_path() -> Option<PathBuf> {
 }
 
 /// Load the app icon from `~/.local/share/icons/...` or fall back to the embedded PNG.
-pub fn load_app_icon_bytes() -> Vec<u8> {
+fn load_app_icon_bytes() -> Vec<u8> {
     if let Some(path) = installed_icon_path() {
         if let Ok(bytes) = fs::read(path) {
             if !bytes.is_empty() {
@@ -238,7 +229,7 @@ pub fn load_app_icon_bytes() -> Vec<u8> {
 }
 
 /// Spawn `~/.local/bin/asusfangui` detached in a new session (`setsid`) with null stdio.
-pub fn spawn_detached_self() -> Result<(), io::Error> {
+fn spawn_detached_self() -> Result<(), io::Error> {
     let target = installed_gui_path()
         .filter(|p| p.is_file())
         .or_else(|| env::current_exe().ok())

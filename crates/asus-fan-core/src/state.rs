@@ -161,10 +161,6 @@ impl StateStore {
         }
     }
 
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
-    }
-
     pub fn factory_file(&self) -> PathBuf {
         self.state_dir.join("factory_default.json")
     }

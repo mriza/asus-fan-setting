@@ -340,10 +340,8 @@ dependencies = [
  "asus-fan-core",
  "gpui",
  "gpui_platform",
- "image",
  "libc",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]

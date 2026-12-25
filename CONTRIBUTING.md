@@ -42,13 +42,13 @@ cd asus-fan-setting
 
 ### Repository Layout
 
-- `crates/asus-fan-core/` — shared domain logic (`hwmon.rs`, `curves.rs`, `power_mode.rs`, `state.rs`, `controller.rs`, `watcher.rs`, `sensors.rs`, `updater.rs`, `error.rs`) plus `examples/check_properties.rs`
+- `crates/asus-fan-core/` — shared domain logic (`hwmon.rs`, `curves.rs`, `power_mode.rs`, `state.rs`, `controller.rs`, `watcher.rs`, `sensors.rs`, `updater.rs`, `error.rs`) plus `examples/check_properties.rs` and `examples/mutate.rs`
 - `crates/asusfanctl/` — headless CLI and systemd daemon binary (`/opt/asus-fan-ctl/bin/asusfanctl`, zero graphics/GUI/OpenSSL linkage)
 - `crates/asusfangui/` — user-space GPUI `0.3` desktop GUI (`~/.local/bin/asusfangui`), including the `update_modal.rs` state machine
 - `systemd/` — `asus-fan-boot.service`, `asus-fan-wake.service`, and `asus-fan-watch.service` unit files
 - `desktop/` — `asusfangui.desktop.in` template rendered into `~/.local/share/applications/asusfangui.desktop`
 - `install.sh` / `uninstall.sh` — distro-independent state-aware installer and uninstaller
-- `verify/` — `100x` mutation runner (`mutate.py`), authentic failure traces (`red/`), and `ledger.tsv`
+- `verify/` — `100x` authentic failure traces (`red/`) and `ledger.tsv`
 
 ## Non-Negotiable Design Invariants
 
@@ -78,7 +78,7 @@ cargo test --workspace
 cargo run --quiet -p asus-fan-core --example check_properties
 
 # 4. Run 100x mutation testing (must report survived=0 and keep verify/ledger.tsv hashes synced)
-python3 verify/mutate.py
+cargo run --quiet -p asus-fan-core --example mutate
 
 # 5. Verify release build linkage and shell syntax
 cargo build --release --workspace
@@ -97,6 +97,6 @@ bash -n install.sh uninstall.sh
 - [ ] `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - [ ] `cargo test --workspace` passes.
 - [ ] `cargo run --quiet -p asus-fan-core --example check_properties` passes all 6 exhaustive properties.
-- [ ] `python3 verify/mutate.py` kills all planted defects (`survived=0`) and updates `verify/ledger.tsv`.
+- [ ] `cargo run --quiet -p asus-fan-core --example mutate` kills all planted defects (`survived=0`) and updates `verify/ledger.tsv`.
 - [ ] `ldd target/release/asusfanctl` shows no GUI, graphics, or OpenSSL libraries.
 - [ ] Commit messages are concise and descriptive (e.g., `feat(curves): ...`, `fix(watcher): ...`, `ci,docs: ...`).

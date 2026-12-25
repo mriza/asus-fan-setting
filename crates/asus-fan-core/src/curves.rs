@@ -234,7 +234,7 @@ pub fn interpolate_pwm(curve: &[(i32, i32)], temp_c: i32) -> Result<i32, AsusFan
                 return Ok(p0.max(p1));
             }
             let ratio = (temp_c - t0) as f64 / (t1 - t0) as f64;
-            // round_ties_even matches Python's round() banker's rounding behavior.
+            // Use IEEE 754 round-half-to-even (banker's rounding) for deterministic PWM steps.
             let interpolated = (p0 as f64 + ratio * (p1 - p0) as f64).round_ties_even() as i32;
             return Ok(interpolated);
         }

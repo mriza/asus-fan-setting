@@ -279,6 +279,12 @@ fn scripts_pass_bash_syntax_check_and_are_executable() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+
+    let uninstall_content = fs::read_to_string(root.join("uninstall.sh")).expect("uninstall.sh");
+    assert!(
+        !uninstall_content.contains("releases/latest/download/uninstall.sh"),
+        "uninstall.sh must not reference nonexistent release asset URL"
+    );
 }
 
 #[test]

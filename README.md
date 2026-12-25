@@ -135,7 +135,7 @@ cargo test --workspace
 cargo run --quiet -p asus-fan-core --example check_properties
 
 # Run 100x mutation verification (must report survived=0 and update verify/ledger.tsv)
-python3 verify/mutate.py
+cargo run --quiet -p asus-fan-core --example mutate
 
 # Verify headless CLI linkage (must report no GPU/GUI/OpenSSL libs)
 ldd target/release/asusfanctl

@@ -5,8 +5,8 @@ use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
 use asusfangui::app::{
     build_curve_preview_rows, build_privileged_cmd, build_privileged_cmd_with_override,
-    channel_header, format_gpu_temp, mode_label, MODE_OPTIONS, WINDOW_INITIAL_HEIGHT_PX,
-    WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
+    channel_header, format_gpu_temp, MODE_OPTIONS, WINDOW_INITIAL_HEIGHT_PX, WINDOW_MIN_HEIGHT_PX,
+    WINDOW_WIDTH_PX,
 };
 use asusfangui::update_modal::{
     truncate_release_notes, UpdateAction, UpdateEvent, UpdateModalState,
@@ -135,8 +135,12 @@ fn curve_preview_adapts_to_1_2_3_fans() {
     assert_eq!(channel_header("pwm3"), "Mid (pwm3)");
     assert_eq!(channel_header("pwm4"), "PWM4 (pwm4)");
 
-    // Balanced radio label must use literal '&' (no doubled Qt mnemonic '&&').
-    let balanced_label = mode_label("balanced");
+    // Balanced radio label must use literal '&' (no doubled '&&').
+    let balanced_label = MODE_OPTIONS
+        .iter()
+        .find(|(id, _)| *id == "balanced")
+        .map(|(_, label)| *label)
+        .expect("balanced mode option");
     assert_eq!(balanced_label, "Balanced — Manual lock (cool & smooth)");
     assert!(!balanced_label.contains("&&"));
     assert_eq!(MODE_OPTIONS.len(), 5);

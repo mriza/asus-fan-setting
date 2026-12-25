@@ -59,7 +59,7 @@ jobs:
         run: cargo run --quiet -p asus-fan-core --example check_properties
 
       - name: Run 100x mutation verification
-        run: python3 verify/mutate.py
+        run: cargo run --quiet -p asus-fan-core --example mutate
 
       - name: Build release binaries
         run: cargo build --release --workspace

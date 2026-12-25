@@ -22,29 +22,26 @@ jobs:
 
       - name: Verify tag matches workspace version in Cargo.toml
         run: |
-          python3 - <<'EOF'
-          import os
-          import re
-          import sys
-
-          with open("Cargo.toml", encoding="utf-8") as fh:
-              cargo_toml = fh.read()
-
-          match = re.search(
-              r'(?ms)^\[workspace\.package\]\s.*?^version\s*=\s*"([^"]+)"',
-              cargo_toml,
-          )
-          if not match:
-              sys.exit("ERROR: Could not find [workspace.package] version in Cargo.toml")
-
-          expected_tag = f"v{match.group(1)}"
-          actual_tag = os.environ["GITHUB_REF_NAME"]
-          if actual_tag != expected_tag:
-              sys.exit(
-                  f"ERROR: Tag mismatch: GITHUB_REF_NAME={actual_tag!r} != {expected_tag!r}"
-              )
-          print(f"Verified tag {actual_tag} matches Cargo.toml workspace version.")
-          EOF
+          version="$(awk '
+            /^\[workspace\.package\]$/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"|".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+          if [[ -z "$version" ]]; then
+            echo "ERROR: Could not find [workspace.package] version in Cargo.toml" >&2
+            exit 1
+          fi
+          expected_tag="v${version}"
+          actual_tag="${GITHUB_REF_NAME}"
+          if [[ "$actual_tag" != "$expected_tag" ]]; then
+            echo "ERROR: Tag mismatch: GITHUB_REF_NAME='${actual_tag}' != '${expected_tag}'" >&2
+            exit 1
+          fi
+          echo "Verified tag ${actual_tag} matches Cargo.toml workspace version."
 
       - name: Install GPUI Linux build dependencies
         run: |
@@ -79,7 +76,7 @@ jobs:
         run: cargo run --quiet -p asus-fan-core --example check_properties
 
       - name: Run 100x mutation verification
-        run: python3 verify/mutate.py
+        run: cargo run --quiet -p asus-fan-core --example mutate
 
       - name: Check installer and uninstaller shell syntax
         run: bash -n install.sh uninstall.sh

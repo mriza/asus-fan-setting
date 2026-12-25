@@ -36,16 +36,15 @@ pub enum UpdateRelation {
 }
 
 /// Parsed GitHub Release metadata for an `asus-fan-setting` tag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleaseInfo {
-    pub tag_name: String,
-    pub version: String,
-    pub release_url: String,
-    pub release_notes: String,
-    pub published_at: Option<String>,
-    pub asset_name: String,
-    pub install_script_url: String,
-    pub checksums_url: String,
+struct ReleaseInfo {
+    tag_name: String,
+    version: String,
+    release_url: String,
+    release_notes: String,
+    published_at: Option<String>,
+    asset_name: String,
+    install_script_url: String,
+    checksums_url: String,
 }
 
 /// JSON result returned by `check_latest_release` and `asusfanctl check-update`.

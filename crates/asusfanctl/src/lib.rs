@@ -17,7 +17,7 @@ use asus_fan_core::updater::{check_latest_release, run_self_update_via_installer
 use asus_fan_core::watcher::FanWatcher;
 use asus_fan_core::APP_VERSION;
 use clap::error::ErrorKind as ClapErrorKind;
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 /// Environment override variables stripped when `asusfanctl` runs under `sudo`.
@@ -178,11 +178,8 @@ enum Commands {
     /// Check GitHub Releases for a newer version.
     CheckUpdate,
     /// Download, verify, and run the latest release installer (root via sudo only).
-    SelfUpdate(SelfUpdateArgs),
+    SelfUpdate,
 }
-
-#[derive(Debug, Args)]
-struct SelfUpdateArgs {}
 
 #[derive(Debug, Serialize)]
 struct WatchStopPayload<'a> {
@@ -343,7 +340,7 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), AsusFanEr
             let res = check_latest_release(APP_VERSION)?;
             print_json(&res)
         }
-        Commands::SelfUpdate(_) => {
+        Commands::SelfUpdate => {
             if euid != 0 {
                 return Err(AsusFanError::PrivilegeError(
                     "self-update requires root privileges via sudo".to_string(),

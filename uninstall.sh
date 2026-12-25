@@ -10,7 +10,7 @@ elif [[ $EUID -ne 0 ]]; then
     else
         echo "Error: Run uninstall.sh as root (or pass a file path instead of piping stdin), e.g.:" >&2
         echo "  sudo /opt/asus-fan-ctl/uninstall.sh" >&2
-        echo "  curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/uninstall.sh | sudo TARGET_USER=\"\$USER\" bash" >&2
+        echo "  curl -fsSL https://raw.githubusercontent.com/mriza/asus-fan-setting/main/uninstall.sh | sudo TARGET_USER=\"\$USER\" bash" >&2
         exit 1
     fi
 fi

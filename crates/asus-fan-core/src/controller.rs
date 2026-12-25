@@ -160,14 +160,6 @@ impl FanController {
         (self.power_mode_reader)()
     }
 
-    pub fn read_temperatures(&self) -> Temperatures {
-        (self.temp_reader)()
-    }
-
-    pub fn is_dry_run(&self) -> bool {
-        self.dry_run
-    }
-
     fn apply_profile_to_device(
         &self,
         device: &HwmonDevice,

@@ -8,9 +8,5 @@ license.workspace = true
 asus-fan-core = { path = "../asus-fan-core" }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 serde_json = "1"
-
-[dev-dependencies]
-tempfile = "3"

@@ -90,6 +90,9 @@ find_local_payload() {
         cp "${script_dir}/systemd/asus-fan-"*.service "${stage}/systemd/"
         cp "${script_dir}/desktop/asusfangui.desktop.in" "${stage}/desktop/asusfangui.desktop.in"
         cp "${script_dir}/assets/asus-rog.png" "${stage}/assets/asus-rog.png"
+        if [[ -f "${script_dir}/uninstall.sh" ]]; then
+            cp "${script_dir}/uninstall.sh" "${stage}/uninstall.sh"
+        fi
         RESOLVED_PAYLOAD_DIR="$stage"
         return 0
     fi
