@@ -38,7 +38,7 @@ Keeping the tray directly inside `asusfangui` ensures the user can test upgradin
    - Opening the modal checks GitHub Releases and never starts downloading/installing automatically.
    - In `Available` state, render **3 buttons**: **`[Check Update]`**, **`[Update Now]`**, and **`[Close]`**.
    - In `UpToDate`, `Ahead`, and `Error` states, render **2 buttons**: **`[Check Update]`** and **`[Close]`** (no `[Update Now]`).
-   - In `Checking` state, render disabled **`[Check Update]`** and enabled **`[Close]`**.
+   - In `Checking` state, disable `[Check Update]` and rename `[Close]` to **`[Cancel]`** (enabled, dismisses the modal and discards the in-flight check response).
 6. **Clean Uninstall:** Remove `${TARGET_HOME}/.config/autostart/asusfangui.desktop` in `uninstall.sh`.
 
 ### Non-Goals
@@ -261,7 +261,7 @@ Keeping the tray directly inside `asusfangui` ensures the user can test upgradin
     3. `[Close]` (`button_secondary("btn-update-close", "Close", true)` → closes modal)
     - Modal body continues showing version comparison (`vX → vY`), truncated release notes, clickable release URL link, and `RESTART_WARNING_COPY`.
   - **`UpToDate` / `Ahead` / `Error` (2 buttons):** `[Check Update]` and `[Close]` (no `[Update Now]`).
-  - **`Checking` (2 buttons):** `[Check Update]` (disabled) and `[Close]` (enabled).
+  - **`Checking` (2 buttons):** `[Check Update]` (disabled) and `[Cancel]` (enabled — dismisses the modal and invalidates the in-flight check generation so late responses never reopen the modal).
   - **`Updating`:** progress card with no dismiss buttons; before calling `spawn_detached_self()`, `app.rs` calls `tray.shutdown()` so the restarted `v0.6.0+` binary cleanly claims `io.github.mriza.AsusFanSwitcher`.
 
 ### 4.6 Uninstaller Cleanup (`uninstall.sh`)
