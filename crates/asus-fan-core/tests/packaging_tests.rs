@@ -910,6 +910,7 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
         ".local/share/icons/hicolor/128x128/apps/asusfangui.png",
         ".local/share/icons/hicolor/128x128/apps/asus-fan-switcher.png",
         ".local/share/icons/hicolor/128x128/apps/asus-rog.png",
+        ".config/autostart/asusfangui.desktop",
         ".config/asusfangui/settings.json",
     ];
     for rel in seeded_user_files {

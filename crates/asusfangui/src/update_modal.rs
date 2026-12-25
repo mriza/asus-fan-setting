@@ -51,7 +51,11 @@ impl UpdateModalState {
     pub fn transition(self, event: UpdateEvent) -> (Self, UpdateAction) {
         match (self, event) {
             (
-                Self::Hidden | Self::UpToDate { .. } | Self::Ahead { .. } | Self::Error { .. },
+                Self::Hidden
+                | Self::UpToDate { .. }
+                | Self::Ahead { .. }
+                | Self::Available { .. }
+                | Self::Error { .. },
                 UpdateEvent::OpenAndCheck,
             ) => (Self::Checking, UpdateAction::CheckLatest),
             (Self::Error { .. }, UpdateEvent::Retry) => (Self::Checking, UpdateAction::CheckLatest),

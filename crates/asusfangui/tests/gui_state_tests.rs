@@ -282,6 +282,57 @@ fn update_modal_state_never_starts_update_before_confirm() {
 }
 
 #[test]
+fn update_modal_three_button_transitions() {
+    let info = sample_update_info();
+
+    // Available + OpenAndCheck -> (Checking, CheckLatest).
+    let (next, action) =
+        UpdateModalState::Available { info: info.clone() }.transition(UpdateEvent::OpenAndCheck);
+    assert_eq!(next, UpdateModalState::Checking);
+    assert_eq!(action, UpdateAction::CheckLatest);
+
+    // Checking + Close ([Cancel]) -> (Hidden, None).
+    let (next, action) = UpdateModalState::Checking.transition(UpdateEvent::Close);
+    assert_eq!(next, UpdateModalState::Hidden);
+    assert_eq!(action, UpdateAction::None);
+
+    // UpToDate / Ahead / Error ignore ConfirmUpdate and re-check on OpenAndCheck.
+    let non_updatable = [
+        UpdateModalState::UpToDate {
+            current: "0.5.0".to_string(),
+        },
+        UpdateModalState::Ahead {
+            current: "0.6.0".to_string(),
+            latest: "0.5.0".to_string(),
+        },
+        UpdateModalState::Error {
+            message: "network error".to_string(),
+        },
+    ];
+    for state in non_updatable {
+        let (after_confirm, confirm_action) = state.clone().transition(UpdateEvent::ConfirmUpdate);
+        assert_eq!(after_confirm, state);
+        assert_eq!(confirm_action, UpdateAction::None);
+
+        let (after_recheck, recheck_action) = state.transition(UpdateEvent::OpenAndCheck);
+        assert_eq!(after_recheck, UpdateModalState::Checking);
+        assert_eq!(recheck_action, UpdateAction::CheckLatest);
+    }
+
+    // Updating ignores Close and OpenAndCheck.
+    let updating = UpdateModalState::Updating {
+        target_version: "0.6.0".to_string(),
+    };
+    let (after_close, close_action) = updating.clone().transition(UpdateEvent::Close);
+    assert_eq!(after_close, updating);
+    assert_eq!(close_action, UpdateAction::None);
+
+    let (after_open, open_action) = updating.clone().transition(UpdateEvent::OpenAndCheck);
+    assert_eq!(after_open, updating);
+    assert_eq!(open_action, UpdateAction::None);
+}
+
+#[test]
 fn window_dimensions_fit_initialized_view() {
     assert_eq!(WINDOW_WIDTH_PX, 500.0);
     assert_eq!(WINDOW_INITIAL_HEIGHT_PX, 440.0);
