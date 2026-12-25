@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::controller::FanController;
 use crate::error::AsusFanError;
+use crate::event_log::LogLevel;
 use crate::hwmon::read_enable;
 use crate::power_mode::resolve_target_profile;
 
@@ -111,7 +112,7 @@ pub struct FanWatcher {
     controller: FanController,
     debounce: Duration,
     poll_interval: Duration,
-    dbus_cmd: Option<Vec<String>>,
+    dbus_cmds: Vec<Vec<String>>,
     dbus_cmd_configured: bool,
 }
 
@@ -122,7 +123,7 @@ impl FanWatcher {
             controller,
             debounce,
             poll_interval: poll_interval.max(Duration::from_millis(50)),
-            dbus_cmd: None,
+            dbus_cmds: Vec::new(),
             dbus_cmd_configured: false,
         }
     }
@@ -130,7 +131,17 @@ impl FanWatcher {
     /// Override the D-Bus monitor command (`None` or empty vec disables D-Bus monitoring).
     pub fn with_dbus_cmd(mut self, cmd: Option<Vec<String>>) -> Self {
         self.dbus_cmd_configured = true;
-        self.dbus_cmd = cmd.filter(|parts| !parts.is_empty());
+        self.dbus_cmds = cmd.filter(|parts| !parts.is_empty()).into_iter().collect();
+        self
+    }
+
+    /// Override the ordered list of fallback D-Bus monitor commands.
+    pub fn with_dbus_commands(mut self, cmds: Vec<Vec<String>>) -> Self {
+        self.dbus_cmd_configured = true;
+        self.dbus_cmds = cmds
+            .into_iter()
+            .filter(|parts| !parts.is_empty())
+            .collect();
         self
     }
 
@@ -139,6 +150,14 @@ impl FanWatcher {
     pub fn check_and_sync_if_needed(
         &self,
         last_power_mode: Option<&str>,
+    ) -> Result<(String, bool), AsusFanError> {
+        self.check_and_sync_if_needed_quiet(last_power_mode, true)
+    }
+
+    fn check_and_sync_if_needed_quiet(
+        &self,
+        last_power_mode: Option<&str>,
+        log_errors: bool,
     ) -> Result<(String, bool), AsusFanError> {
         let (cur_mode, _) = self.controller.read_power_mode();
         let cfg = {
@@ -164,7 +183,7 @@ impl FanWatcher {
         }
 
         if needs_sync {
-            self.controller.sync()?;
+            self.controller.sync_with_error_logging(log_errors)?;
             return Ok((cur_mode, true));
         }
         Ok((cur_mode, false))
@@ -225,7 +244,7 @@ impl FanWatcher {
 
     fn select_dbus_commands(&self) -> Vec<Vec<String>> {
         if self.dbus_cmd_configured {
-            return self.dbus_cmd.clone().into_iter().collect();
+            return self.dbus_cmds.clone();
         }
         if !command_in_path("gdbus") {
             return Vec::new();
@@ -238,8 +257,13 @@ impl FanWatcher {
 
     /// Run initial sync, monitor D-Bus PowerProfiles signals, and poll sysfs until `stop` is set.
     pub fn run(&self, stop: Arc<AtomicBool>) -> Result<(), AsusFanError> {
-        if let Err(exc) = self.controller.sync() {
-            eprintln!("WARN: initial watcher sync failed: {exc}");
+        let mut last_sync_error: Option<String> = None;
+        if let Err(exc) = self.controller.sync_with_error_logging(false) {
+            let msg = exc.to_string();
+            eprintln!("WARN: initial watcher sync failed: {msg}");
+            self.controller
+                .log_event_as(LogLevel::Error, "watch", "sync", &msg);
+            last_sync_error = Some(msg);
         }
 
         let (mut last_mode, _) = self.controller.read_power_mode();
@@ -255,6 +279,7 @@ impl FanWatcher {
             let listener_wake = Arc::clone(&wake);
             let listener_pending = Arc::clone(&pending_event);
             let listener_child = Arc::clone(&active_child);
+            let listener_controller = self.controller.clone();
 
             Some(thread::spawn(move || {
                 for cmd in cmds {
@@ -320,6 +345,16 @@ impl FanWatcher {
                         terminate_child(&mut child);
                     }
                 }
+
+                if !listener_stop.load(Ordering::Acquire) {
+                    listener_controller.log_event_as(
+                        LogLevel::Warn,
+                        "watch",
+                        "watch",
+                        "D-Bus PowerProfiles monitor unavailable or exited; \
+                         continuing with polling",
+                    );
+                }
             }))
         };
 
@@ -336,9 +371,20 @@ impl FanWatcher {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            match self.check_and_sync_if_needed(Some(&last_mode)) {
-                Ok((mode, _)) => last_mode = mode,
-                Err(exc) => eprintln!("WARN: watcher sync failed: {exc}"),
+            match self.check_and_sync_if_needed_quiet(Some(&last_mode), false) {
+                Ok((mode, _)) => {
+                    last_mode = mode;
+                    last_sync_error = None;
+                }
+                Err(exc) => {
+                    let msg = exc.to_string();
+                    eprintln!("WARN: watcher sync failed: {msg}");
+                    if last_sync_error.as_deref() != Some(&msg) {
+                        self.controller
+                            .log_event_as(LogLevel::Error, "watch", "sync", &msg);
+                        last_sync_error = Some(msg);
+                    }
+                }
             }
         }
 

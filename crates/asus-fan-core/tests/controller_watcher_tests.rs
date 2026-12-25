@@ -7,7 +7,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use asus_fan_core::controller::{ActionPayload, FanController, StatusPayload};
+use asus_fan_core::curves::ChannelCurves;
 use asus_fan_core::error::AsusFanError;
+use asus_fan_core::event_log::LogLevel;
 use asus_fan_core::hwmon::{
     discover_hwmon, read_channel_curve, read_enable, HwmonDevice, POINT_COUNT,
 };
@@ -686,4 +688,419 @@ fn watcher_run_terminates_dbus_child_cleanly_on_stop() {
         !alive,
         "dbus child process {child_pid} should be terminated"
     );
+}
+
+fn lift_curve(base: &[(i32, i32)], delta_pwm: i32) -> Vec<(i32, i32)> {
+    base.iter()
+        .map(|&(t, p)| (t, (p + delta_pwm).min(255)))
+        .collect()
+}
+
+#[test]
+fn save_custom_profile_validates_floor_channels_and_active_apply() {
+    let tmp = TempDir::new().unwrap();
+    let hwmon_root = create_fake_hwmon_tree(tmp.path(), 2, 1000, 2);
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_state = Arc::new(Mutex::new("balanced".to_string()));
+    let mode_flag = Arc::new(AtomicUsize::new(0)); // 0=ok, 1=discover fail, 2=broken curve_dir
+    let flag_for_closure = Arc::clone(&mode_flag);
+    let good_root = hwmon_root.clone();
+    let bad_curve_dir = tmp.path().join("missing-curve-dir");
+
+    let controller = FanController::new(state_store.clone(), false)
+        .with_log_source("gui")
+        .with_hwmon_discoverer(Arc::new(move || match flag_for_closure.load(Ordering::Acquire) {
+            0 => discover_hwmon(&good_root, &HashMap::new()),
+            1 => Err(AsusFanError::HwmonNotFound("hwmon missing".to_string())),
+            _ => Ok(HwmonDevice {
+                curve_dir: bad_curve_dir.clone(),
+                rpm_dir: None,
+                temp_scale: 1000,
+                channels: vec!["pwm1".to_string(), "pwm2".to_string()],
+            }),
+        }))
+        .with_power_mode_reader(make_power_reader(Arc::clone(&power_state)))
+        .with_temp_reader(make_temp_reader());
+
+    controller.setup().unwrap();
+    controller.set_mode("balanced").unwrap();
+
+    let profiles_before = fs::read_to_string(state_store.profiles_file()).unwrap();
+    let valid_v1: ChannelCurves = BTreeMap::from([
+        ("pwm1".to_string(), lift_curve(&SAMPLE_CURVE_1, 20)),
+        ("pwm2".to_string(), lift_curve(&SAMPLE_CURVE_2, 20)),
+    ]);
+
+    // Non-editable profile name rejected
+    assert!(matches!(
+        controller.save_custom_profile("balanced", &valid_v1),
+        Err(AsusFanError::InvalidMode(_))
+    ));
+    let log_after_mode_err = controller.event_log().read_recent(10);
+    assert_eq!(log_after_mode_err[0].level, LogLevel::Error);
+    assert_eq!(log_after_mode_err[0].action, "save-profile");
+
+    // Missing channel rejected
+    let missing_ch: ChannelCurves =
+        BTreeMap::from([("pwm1".to_string(), lift_curve(&SAMPLE_CURVE_1, 20))]);
+    assert!(matches!(
+        controller.save_custom_profile("user1", &missing_ch),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(state_store.profiles_file()).unwrap(),
+        profiles_before
+    );
+
+    // Extra channel rejected
+    let mut extra_ch = valid_v1.clone();
+    extra_ch.insert("pwm3".to_string(), lift_curve(&SAMPLE_CURVE_3, 20));
+    assert!(matches!(
+        controller.save_custom_profile("user1", &extra_ch),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(state_store.profiles_file()).unwrap(),
+        profiles_before
+    );
+
+    // 1 PWM below factory floor rejected, logs Error, leaves profiles.json and hwmon unchanged
+    let mut below_floor = valid_v1.clone();
+    below_floor.get_mut("pwm1").unwrap()[3] = (SAMPLE_CURVE_1[3].0, SAMPLE_CURVE_1[3].1 - 1);
+    let device = discover_hwmon(&hwmon_root, &HashMap::new()).unwrap();
+    let pwm1_before = read_channel_curve(&device, "pwm1").unwrap();
+    let errors_before = controller
+        .event_log()
+        .read_recent(50)
+        .iter()
+        .filter(|e| e.level == LogLevel::Error)
+        .count();
+    assert!(matches!(
+        controller.save_custom_profile("user1", &below_floor),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(state_store.profiles_file()).unwrap(),
+        profiles_before
+    );
+    assert_eq!(read_channel_curve(&device, "pwm1").unwrap(), pwm1_before);
+    let errors_after = controller
+        .event_log()
+        .read_recent(50)
+        .iter()
+        .filter(|e| e.level == LogLevel::Error)
+        .count();
+    assert_eq!(errors_after, errors_before + 1);
+    assert_eq!(controller.event_log().read_recent(1)[0].action, "save-profile");
+
+    // When user1 is inactive, saving succeeds even when hwmon_discoverer fails
+    mode_flag.store(1, Ordering::Release);
+    let saved_inactive = controller.save_custom_profile("user1", &valid_v1).unwrap();
+    assert!(saved_inactive.ok);
+    assert_eq!(saved_inactive.action, "save-profile");
+    assert_eq!(saved_inactive.status.as_deref(), Some("saved"));
+    assert_eq!(saved_inactive.mode.as_deref(), Some("balanced"));
+    assert_eq!(saved_inactive.effective_profile.as_deref(), Some("user1"));
+    assert!(saved_inactive.hwmon_path.is_none());
+    assert_eq!(
+        state_store.load_profiles().unwrap().profiles["user1"],
+        valid_v1
+    );
+    let latest = controller.event_log().read_recent(1);
+    assert_eq!(latest[0].level, LogLevel::Info);
+    assert_eq!(latest[0].source, "gui");
+    assert_eq!(latest[0].action, "save-profile");
+
+    // Switch user1 active; hwmon write failure must leave profiles.json unchanged and log Error
+    mode_flag.store(0, Ordering::Release);
+    controller.set_mode("user1").unwrap();
+    let profiles_active_before = fs::read_to_string(state_store.profiles_file()).unwrap();
+    let valid_v2: ChannelCurves = BTreeMap::from([
+        ("pwm1".to_string(), lift_curve(&SAMPLE_CURVE_1, 35)),
+        ("pwm2".to_string(), lift_curve(&SAMPLE_CURVE_2, 35)),
+    ]);
+    mode_flag.store(2, Ordering::Release);
+    assert!(controller.save_custom_profile("user1", &valid_v2).is_err());
+    assert_eq!(
+        fs::read_to_string(state_store.profiles_file()).unwrap(),
+        profiles_active_before
+    );
+    let latest_err = controller.event_log().read_recent(1);
+    assert_eq!(latest_err[0].level, LogLevel::Error);
+    assert_eq!(latest_err[0].action, "save-profile");
+
+    // With healthy hwmon and active user1, saves and applies live
+    mode_flag.store(0, Ordering::Release);
+    let saved_active = controller.save_custom_profile("user1", &valid_v2).unwrap();
+    assert!(saved_active.ok);
+    assert_eq!(saved_active.status.as_deref(), Some("saved_and_applied"));
+    assert_eq!(saved_active.mode.as_deref(), Some("user1"));
+    assert_eq!(saved_active.effective_profile.as_deref(), Some("user1"));
+    assert!(saved_active.hwmon_path.is_some());
+    assert_eq!(
+        state_store.load_profiles().unwrap().profiles["user1"],
+        valid_v2
+    );
+    assert_eq!(read_enable(&device, "pwm1").unwrap(), 1);
+    assert_eq!(read_channel_curve(&device, "pwm1").unwrap(), valid_v2["pwm1"]);
+    assert_eq!(read_channel_curve(&device, "pwm2").unwrap(), valid_v2["pwm2"]);
+    let latest_ok = controller.event_log().read_recent(1);
+    assert_eq!(latest_ok[0].level, LogLevel::Info);
+    assert_eq!(latest_ok[0].action, "save-profile");
+}
+
+#[test]
+fn controller_logs_profile_changes_skips_status_skipped_uninit_and_dry_run() {
+    let tmp = TempDir::new().unwrap();
+    let hwmon_root = create_fake_hwmon_tree(tmp.path(), 2, 1000, 2);
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_state = Arc::new(Mutex::new("balanced".to_string()));
+
+    let dry_controller = FanController::new(state_store.clone(), true)
+        .with_log_source("cli")
+        .with_hwmon_discoverer(make_hwmon_discoverer(hwmon_root.clone()))
+        .with_power_mode_reader(make_power_reader(Arc::clone(&power_state)))
+        .with_temp_reader(make_temp_reader());
+    let controller = FanController::new(state_store.clone(), false)
+        .with_log_source("cli")
+        .with_hwmon_discoverer(make_hwmon_discoverer(hwmon_root))
+        .with_power_mode_reader(make_power_reader(power_state))
+        .with_temp_reader(make_temp_reader());
+
+    // Uninitialized status and skipped sync emit no logs
+    let _ = controller.status(true);
+    let skipped = controller.sync().unwrap();
+    assert_eq!(skipped.status.as_deref(), Some("skipped_uninitialized"));
+    assert!(controller.event_log().read_recent(50).is_empty());
+
+    // dry_run setup writes no logs
+    dry_controller.setup().unwrap();
+    assert!(controller.event_log().read_recent(50).is_empty());
+
+    // Real setup logs Info
+    controller.setup().unwrap();
+    let entries = controller.event_log().read_recent(50);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].level, LogLevel::Info);
+    assert_eq!(entries[0].source, "cli");
+    assert_eq!(entries[0].action, "setup");
+
+    // status(true) returns all 6 profiles and writes no logs
+    let st = controller.status(true);
+    let curves = st.curves.expect("curves should be returned");
+    for name in [
+        "factory",
+        "quiet",
+        "balanced",
+        "performance",
+        "user1",
+        "user2",
+    ] {
+        assert!(curves.contains_key(name), "missing profile {name}");
+    }
+    assert_eq!(controller.event_log().read_recent(50).len(), 1);
+
+    // dry_run set_mode, save_custom_profile, sync, reset write zero log entries
+    let valid_curves: ChannelCurves = BTreeMap::from([
+        ("pwm1".to_string(), lift_curve(&SAMPLE_CURVE_1, 25)),
+        ("pwm2".to_string(), lift_curve(&SAMPLE_CURVE_2, 25)),
+    ]);
+    dry_controller.set_mode("auto").unwrap();
+    dry_controller
+        .save_custom_profile("user1", &valid_curves)
+        .unwrap();
+    dry_controller.sync().unwrap();
+    dry_controller.reset().unwrap();
+    assert_eq!(controller.event_log().read_recent(50).len(), 1);
+
+    // Real set_mode, sync (applied), reset each append one Info entry
+    controller.set_mode("auto").unwrap();
+    controller.sync().unwrap();
+    controller.reset().unwrap();
+
+    let all = controller.event_log().read_recent(50);
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[0].action, "reset");
+    assert_eq!(all[1].action, "sync");
+    assert_eq!(all[2].action, "set-mode");
+    assert_eq!(all[3].action, "setup");
+    for entry in &all {
+        assert_eq!(entry.level, LogLevel::Info);
+        assert_eq!(entry.source, "cli");
+    }
+}
+
+#[test]
+fn watcher_deduplicates_persistent_sync_errors_per_episode() {
+    let tmp = TempDir::new().unwrap();
+    let hwmon_root = create_fake_hwmon_tree(tmp.path(), 2, 1000, 2);
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_state = Arc::new(Mutex::new("balanced".to_string()));
+    let fail_hwmon = Arc::new(AtomicBool::new(false));
+    let fail_flag = Arc::clone(&fail_hwmon);
+    let good_root = hwmon_root.clone();
+
+    let controller = FanController::new(state_store, false)
+        .with_log_source("watch")
+        .with_hwmon_discoverer(Arc::new(move || {
+            if fail_flag.load(Ordering::Acquire) {
+                Err(AsusFanError::HwmonNotFound(
+                    "simulated hwmon outage".to_string(),
+                ))
+            } else {
+                discover_hwmon(&good_root, &HashMap::new())
+            }
+        }))
+        .with_power_mode_reader(make_power_reader(power_state))
+        .with_temp_reader(make_temp_reader());
+    controller.setup().unwrap();
+
+    let event_log = controller.event_log().clone();
+    fail_hwmon.store(true, Ordering::Release);
+
+    let watcher = FanWatcher::new(
+        controller,
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    )
+    .with_dbus_cmd(None);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let handle = thread::spawn(move || watcher.run(stop_clone));
+
+    // Episode 1: multiple failing poll ticks must emit only 1 Error
+    thread::sleep(Duration::from_millis(240));
+    let ep1_errors: Vec<_> = event_log
+        .read_recent(50)
+        .into_iter()
+        .filter(|e| e.level == LogLevel::Error)
+        .collect();
+    assert_eq!(ep1_errors.len(), 1);
+    assert_eq!(ep1_errors[0].source, "watch");
+    assert_eq!(ep1_errors[0].action, "sync");
+
+    // Recovery: clear failure for several ticks
+    fail_hwmon.store(false, Ordering::Release);
+    thread::sleep(Duration::from_millis(160));
+    let recovered_errors = event_log
+        .read_recent(50)
+        .into_iter()
+        .filter(|e| e.level == LogLevel::Error)
+        .count();
+    assert_eq!(recovered_errors, 1);
+
+    // Episode 2: failing again logs exactly 1 new Error (total 2)
+    fail_hwmon.store(true, Ordering::Release);
+    thread::sleep(Duration::from_millis(200));
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap().unwrap();
+
+    let ep2_errors = event_log
+        .read_recent(50)
+        .into_iter()
+        .filter(|e| e.level == LogLevel::Error)
+        .count();
+    assert_eq!(ep2_errors, 2);
+}
+
+#[test]
+fn watcher_dbus_warn_rules() {
+    let tmp = TempDir::new().unwrap();
+    let hwmon_root = create_fake_hwmon_tree(tmp.path(), 2, 1000, 2);
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_state = Arc::new(Mutex::new("balanced".to_string()));
+
+    let controller = FanController::new(state_store, false)
+        .with_log_source("watch")
+        .with_hwmon_discoverer(make_hwmon_discoverer(hwmon_root))
+        .with_power_mode_reader(make_power_reader(power_state))
+        .with_temp_reader(make_temp_reader());
+    controller.setup().unwrap();
+    let event_log = controller.event_log().clone();
+
+    // 1. Disabled/absent D-Bus command logs 0 Warn entries
+    let watcher_none = FanWatcher::new(
+        controller.clone(),
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    )
+    .with_dbus_cmd(None);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let handle = thread::spawn(move || watcher_none.run(stop_clone));
+    thread::sleep(Duration::from_millis(100));
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap().unwrap();
+    let warns = event_log
+        .read_recent(50)
+        .into_iter()
+        .filter(|e| e.level == LogLevel::Warn)
+        .count();
+    assert_eq!(warns, 0);
+
+    // 2. Two-command fallback (first exits immediately, second stays running) logs 0 Warn entries
+    let watcher_fallback = FanWatcher::new(
+        controller.clone(),
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    )
+    .with_dbus_commands(vec![
+        vec!["sh".to_string(), "-c".to_string(), "exit 1".to_string()],
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "exec sleep 30".to_string(),
+        ],
+    ]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let handle = thread::spawn(move || watcher_fallback.run(stop_clone));
+    thread::sleep(Duration::from_millis(150));
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap().unwrap();
+    let warns = event_log
+        .read_recent(50)
+        .into_iter()
+        .filter(|e| e.level == LogLevel::Warn)
+        .count();
+    assert_eq!(warns, 0);
+
+    // 3. All attempted commands exiting unexpectedly while !stop logs 1 Warn (watch/watch)
+    let watcher_fail = FanWatcher::new(
+        controller,
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    )
+    .with_dbus_commands(vec![
+        vec!["sh".to_string(), "-c".to_string(), "exit 1".to_string()],
+        vec!["sh".to_string(), "-c".to_string(), "exit 2".to_string()],
+    ]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let handle = thread::spawn(move || watcher_fail.run(stop_clone));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let count = event_log
+            .read_recent(50)
+            .into_iter()
+            .filter(|e| e.level == LogLevel::Warn)
+            .count();
+        if count >= 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap().unwrap();
+
+    let warn_entries: Vec<_> = event_log
+        .read_recent(50)
+        .into_iter()
+        .filter(|e| e.level == LogLevel::Warn)
+        .collect();
+    assert_eq!(warn_entries.len(), 1);
+    assert_eq!(warn_entries[0].source, "watch");
+    assert_eq!(warn_entries[0].action, "watch");
 }

@@ -7,12 +7,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::curves::{
-    generate_custom_profiles, pwm_to_pct, validate_curve, ProfileCurves, ALL_CUSTOM_PROFILE_NAMES,
+    generate_custom_profiles, pwm_to_pct, validate_curve, validate_curve_above_factory,
+    ChannelCurves, ProfileCurves, ALL_CUSTOM_PROFILE_NAMES, EDITABLE_PROFILE_NAMES,
 };
 use crate::error::AsusFanError;
+use crate::event_log::{EventLog, LogLevel};
 use crate::hwmon::{
     discover_hwmon, read_channel_curve, read_enable, read_fan_rpm, read_fan_sensors,
-    reset_channel_to_factory_buffer, write_channel_curve, FanSensor, HwmonDevice,
+    reset_channel_to_factory_buffer, sort_channel_names, write_channel_curve, FanSensor,
+    HwmonDevice,
 };
 use crate::power_mode::{read_system_power_mode, resolve_target_profile, USER_MODES};
 use crate::sensors::{read_temperatures, Temperatures};
@@ -82,6 +85,8 @@ pub struct FanController {
     hwmon_discoverer: HwmonDiscoverer,
     power_mode_reader: PowerModeReader,
     temp_reader: TempReader,
+    event_log: EventLog,
+    log_source: String,
     dry_run: bool,
 }
 
@@ -124,13 +129,46 @@ fn format_curve_map(
 impl FanController {
     /// Create a new `FanController` using default sysfs readers.
     pub fn new(state_store: StateStore, dry_run: bool) -> Self {
+        let state_dir = state_store
+            .factory_file()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let event_log = EventLog::new(state_dir);
         Self {
             state_store,
             hwmon_discoverer: Arc::new(default_hwmon_discoverer),
             power_mode_reader: Arc::new(default_power_mode_reader),
             temp_reader: Arc::new(default_temp_reader),
+            event_log,
+            log_source: "cli".to_string(),
             dry_run,
         }
+    }
+
+    pub fn with_log_source(mut self, source: impl Into<String>) -> Self {
+        self.log_source = source.into();
+        self
+    }
+
+    pub fn event_log(&self) -> &EventLog {
+        &self.event_log
+    }
+
+    pub(crate) fn log_event_as(
+        &self,
+        level: LogLevel,
+        source: &str,
+        action: &str,
+        message: impl Into<String>,
+    ) {
+        if !self.dry_run {
+            self.event_log.append(level, source, action, message);
+        }
+    }
+
+    fn log_event(&self, level: LogLevel, action: &str, message: impl Into<String>) {
+        self.log_event_as(level, &self.log_source, action, message);
     }
 
     pub fn with_hwmon_discoverer(mut self, discoverer: HwmonDiscoverer) -> Self {
@@ -199,6 +237,22 @@ impl FanController {
 
     /// Capture factory curves (if absent), generate custom curves, and activate factory.
     pub fn setup(&self) -> Result<ActionPayload, AsusFanError> {
+        let result = self.setup_inner();
+        match &result {
+            Ok((payload, ch_count)) => self.log_event(
+                LogLevel::Info,
+                "setup",
+                format!(
+                    "Initialized fan profiles (hwmon={}, channels={ch_count})",
+                    payload.hwmon_path.as_deref().unwrap_or("unknown")
+                ),
+            ),
+            Err(err) => self.log_event(LogLevel::Error, "setup", err.to_string()),
+        }
+        result.map(|(payload, _)| payload)
+    }
+
+    fn setup_inner(&self) -> Result<(ActionPayload, usize), AsusFanError> {
         let _guard = self.state_store.locked()?;
         if self.state_store.is_initialized() {
             return Err(AsusFanError::AlreadyInitialized(
@@ -240,21 +294,41 @@ impl FanController {
             self.state_store.save_config("factory")?;
         }
 
-        Ok(ActionPayload {
-            ok: true,
-            action: "setup".to_string(),
-            status: None,
-            mode: Some("factory".to_string()),
-            system_power_mode: Some(sys_mode),
-            effective_profile: Some("factory".to_string()),
-            hwmon_path: Some(device.curve_dir.display().to_string()),
-            dry_run: self.dry_run,
-        })
+        Ok((
+            ActionPayload {
+                ok: true,
+                action: "setup".to_string(),
+                status: None,
+                mode: Some("factory".to_string()),
+                system_power_mode: Some(sys_mode),
+                effective_profile: Some("factory".to_string()),
+                hwmon_path: Some(device.curve_dir.display().to_string()),
+                dry_run: self.dry_run,
+            },
+            device.channels.len(),
+        ))
     }
 
     /// Persist user mode and immediately apply the resolved profile to hwmon.
     /// Writes hwmon strictly before saving `config.json`.
     pub fn set_mode(&self, mode: &str) -> Result<ActionPayload, AsusFanError> {
+        let result = self.set_mode_inner(mode);
+        match &result {
+            Ok(payload) => self.log_event(
+                LogLevel::Info,
+                "set-mode",
+                format!(
+                    "mode={mode}, effective={}, power_mode={}",
+                    payload.effective_profile.as_deref().unwrap_or("unknown"),
+                    payload.system_power_mode.as_deref().unwrap_or("unknown")
+                ),
+            ),
+            Err(err) => self.log_event(LogLevel::Error, "set-mode", err.to_string()),
+        }
+        result
+    }
+
+    fn set_mode_inner(&self, mode: &str) -> Result<ActionPayload, AsusFanError> {
         if !USER_MODES.contains(&mode) {
             return Err(AsusFanError::InvalidMode(format!(
                 "Invalid mode: {mode:?}. Choose one of {USER_MODES:?}"
@@ -293,8 +367,147 @@ impl FanController {
         })
     }
 
+    /// Validate and save a custom profile (`user1` or `user2`).
+    /// When the edited profile is currently active, writes hwmon strictly before saving
+    /// `profiles.json`.
+    pub fn save_custom_profile(
+        &self,
+        profile_name: &str,
+        curves: &ChannelCurves,
+    ) -> Result<ActionPayload, AsusFanError> {
+        let result = self.save_custom_profile_inner(profile_name, curves);
+        match &result {
+            Ok((_, ch_count, applied_live)) => self.log_event(
+                LogLevel::Info,
+                "save-profile",
+                format!(
+                    "Saved custom profile '{profile_name}' \
+                     (channels={ch_count}, applied_live={applied_live})"
+                ),
+            ),
+            Err(err) => self.log_event(LogLevel::Error, "save-profile", err.to_string()),
+        }
+        result.map(|(payload, _, _)| payload)
+    }
+
+    fn save_custom_profile_inner(
+        &self,
+        profile_name: &str,
+        curves: &ChannelCurves,
+    ) -> Result<(ActionPayload, usize, bool), AsusFanError> {
+        if !EDITABLE_PROFILE_NAMES.contains(&profile_name) {
+            return Err(AsusFanError::InvalidMode(format!(
+                "Profile {profile_name:?} is not editable. Choose one of {EDITABLE_PROFILE_NAMES:?}"
+            )));
+        }
+
+        let _guard = self.state_store.locked()?;
+        if !self.state_store.is_initialized() {
+            return Err(AsusFanError::NotInitialized(
+                "Application is not initialized yet. Run 'setup' first.".to_string(),
+            ));
+        }
+
+        let factory = self.state_store.load_factory_default()?;
+        let profiles = self.state_store.load_profiles()?;
+        let cfg = self.state_store.load_config()?;
+
+        let expected_channels = if !factory.channels.is_empty() {
+            factory.channels.clone()
+        } else {
+            let keys: Vec<String> = factory.curves.keys().cloned().collect();
+            sort_channel_names(&keys)?
+        };
+        let submitted_keys: Vec<String> = curves.keys().cloned().collect();
+        let submitted_channels = sort_channel_names(&submitted_keys)?;
+        if submitted_channels != expected_channels {
+            return Err(AsusFanError::InvalidCurve(format!(
+                "Channel mismatch for profile '{profile_name}': \
+                 {submitted_channels:?} != {expected_channels:?}"
+            )));
+        }
+
+        let mut validated_channels = BTreeMap::new();
+        for ch in &expected_channels {
+            let factory_curve = factory.curves.get(ch).ok_or_else(|| {
+                AsusFanError::InvalidCurve(format!("Missing factory curve for channel {ch:?}"))
+            })?;
+            let validated = validate_curve_above_factory(&curves[ch], factory_curve)?;
+            validated_channels.insert(ch.clone(), validated);
+        }
+
+        let mut updated_profiles = profiles.profiles.clone();
+        updated_profiles.insert(profile_name.to_string(), validated_channels);
+
+        let applied_live = cfg.mode == profile_name;
+        let hwmon_path = if applied_live {
+            let device = (self.hwmon_discoverer)()?;
+            // Write hardware BEFORE saving profiles.json so hwmon failures leave state intact.
+            self.apply_profile_to_device(
+                &device,
+                profile_name,
+                &factory.curves,
+                Some(&updated_profiles),
+            )?;
+            Some(device.curve_dir.display().to_string())
+        } else {
+            None
+        };
+
+        if !self.dry_run {
+            self.state_store.save_profiles(&updated_profiles)?;
+        }
+
+        let status = if applied_live {
+            "saved_and_applied"
+        } else {
+            "saved"
+        };
+        Ok((
+            ActionPayload {
+                ok: true,
+                action: "save-profile".to_string(),
+                status: Some(status.to_string()),
+                mode: Some(cfg.mode),
+                system_power_mode: None,
+                effective_profile: Some(profile_name.to_string()),
+                hwmon_path,
+                dry_run: self.dry_run,
+            },
+            expected_channels.len(),
+            applied_live,
+        ))
+    }
+
     /// Re-detect hwmon and reapply the profile resolved from saved config and power mode.
     pub fn sync(&self) -> Result<ActionPayload, AsusFanError> {
+        self.sync_with_error_logging(true)
+    }
+
+    pub(crate) fn sync_with_error_logging(
+        &self,
+        log_errors: bool,
+    ) -> Result<ActionPayload, AsusFanError> {
+        let result = self.sync_inner();
+        match &result {
+            Ok(payload) if payload.status.as_deref() == Some("applied") => self.log_event(
+                LogLevel::Info,
+                "sync",
+                format!(
+                    "source={}, mode={}, effective={}",
+                    self.log_source,
+                    payload.mode.as_deref().unwrap_or("unknown"),
+                    payload.effective_profile.as_deref().unwrap_or("unknown")
+                ),
+            ),
+            Ok(_) => {}
+            Err(err) if log_errors => self.log_event(LogLevel::Error, "sync", err.to_string()),
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn sync_inner(&self) -> Result<ActionPayload, AsusFanError> {
         let _guard = self.state_store.locked()?;
         if !self.state_store.is_initialized() {
             return Ok(ActionPayload {
@@ -436,6 +649,22 @@ impl FanController {
     /// Restore factory curves (`enable=2`) and clear active config/profiles while preserving
     /// `factory_default.json`.
     pub fn reset(&self) -> Result<ActionPayload, AsusFanError> {
+        let result = self.reset_inner();
+        match &result {
+            Ok(payload) => self.log_event(
+                LogLevel::Info,
+                "reset",
+                format!(
+                    "Restored factory default (hwmon={})",
+                    payload.hwmon_path.as_deref().unwrap_or("unknown")
+                ),
+            ),
+            Err(err) => self.log_event(LogLevel::Error, "reset", err.to_string()),
+        }
+        result
+    }
+
+    fn reset_inner(&self) -> Result<ActionPayload, AsusFanError> {
         let _guard = self.state_store.locked()?;
         if !self.state_store.is_initialized() {
             return Err(AsusFanError::NotInitialized(
