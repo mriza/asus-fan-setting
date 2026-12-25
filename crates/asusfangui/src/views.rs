@@ -4,8 +4,8 @@ use asus_fan_core::event_log::LogLevel;
 use asus_fan_core::power_mode::display_power_mode_label;
 use asus_fan_core::APP_VERSION;
 use gpui::{
-    actions, deferred, div, img, prelude::*, px, rgb, rgba, Context, FontWeight, ImageSource,
-    MouseButton, Window,
+    actions, deferred, div, img, prelude::*, px, rgb, rgba, Context, Entity, FocusHandle,
+    FontWeight, ImageSource, MouseButton, Window,
 };
 
 use crate::app::{
@@ -658,11 +658,16 @@ impl FanSwitcherApp {
                             .child("Checking GitHub Releases for updates…"),
                     )
                     .child(
-                        div().flex().justify_end().child(
-                            button_secondary("btn-update-cancel", "Cancel", true).on_click(
-                                cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(button_secondary("btn-update-check", "Check Update", false))
+                            .child(
+                                button_secondary("btn-update-cancel", "Cancel", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                                ),
                             ),
-                        ),
                     );
             }
             UpdateModalState::UpToDate { current } => {
@@ -681,11 +686,21 @@ impl FanSwitcherApp {
                             .child(format!("You are up to date (v{current}).")),
                     )
                     .child(
-                        div().flex().justify_end().child(
-                            button_secondary("btn-update-close", "Close", true).on_click(
-                                cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button_secondary("btn-update-check", "Check Update", true)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
+                                    ),
+                            )
+                            .child(
+                                button_secondary("btn-update-close", "Close", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                                ),
                             ),
-                        ),
                     );
             }
             UpdateModalState::Ahead { current, latest } => {
@@ -707,11 +722,21 @@ impl FanSwitcherApp {
                             )),
                     )
                     .child(
-                        div().flex().justify_end().child(
-                            button_secondary("btn-update-close", "Close", true).on_click(
-                                cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button_secondary("btn-update-check", "Check Update", true)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
+                                    ),
+                            )
+                            .child(
+                                button_secondary("btn-update-close", "Close", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                                ),
                             ),
-                        ),
                     );
             }
             UpdateModalState::Available { info } => {
@@ -775,15 +800,20 @@ impl FanSwitcherApp {
                             .justify_end()
                             .gap_2()
                             .child(
-                                button_secondary("btn-update-cancel", "Cancel", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                                button_secondary("btn-update-check", "Check Update", true)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
+                                    ),
+                            )
+                            .child(
+                                button_primary("btn-update-now", "Update Now", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.confirm_update(cx)),
                                 ),
                             )
                             .child(
-                                button_primary("btn-update-confirm", "Update & Restart", true)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.confirm_update(cx)),
-                                    ),
+                                button_secondary("btn-update-close", "Close", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
+                                ),
                             ),
                     );
             }
@@ -823,13 +853,16 @@ impl FanSwitcherApp {
                             .justify_end()
                             .gap_2()
                             .child(
+                                button_secondary("btn-update-check", "Check Update", true)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
+                                    ),
+                            )
+                            .child(
                                 button_secondary("btn-update-close", "Close", true).on_click(
                                     cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
                                 ),
-                            )
-                            .child(button_primary("btn-update-retry", "Retry", true).on_click(
-                                cx.listener(|this, _, _, cx| this.retry_update_check(cx)),
-                            )),
+                            ),
                     );
             }
         }
@@ -847,6 +880,38 @@ impl FanSwitcherApp {
                 cx.stop_propagation();
             })
             .child(card)
+    }
+}
+
+/// Thin per-window view wrapper around the persistent `Entity<FanSwitcherApp>`.
+pub struct MainWindowView {
+    pub app: Entity<FanSwitcherApp>,
+    pub focus_handle: FocusHandle,
+}
+
+impl MainWindowView {
+    pub fn new(
+        app: Entity<FanSwitcherApp>,
+        focus_handle: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&app, |_, _, cx| cx.notify()).detach();
+        Self { app, focus_handle }
+    }
+}
+
+impl Render for MainWindowView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                let should_close = this.app.update(cx, |app, cx| app.handle_escape(cx));
+                if should_close {
+                    window.remove_window();
+                }
+            }))
+            .child(self.app.clone())
     }
 }
 

@@ -1,96 +1,70 @@
-use gpui::{
-    prelude::*, px, size, AnyWindowHandle, App, AsyncApp, Bounds, KeyBinding, TitlebarOptions,
-    WindowBounds, WindowId, WindowOptions,
-};
+use std::env;
+use std::sync::Arc;
+
+use gpui::{prelude::*, AnyWindowHandle, App, KeyBinding, QuitMode};
 use gpui_platform::application;
 
-use asusfangui::app::{
-    FanSwitcherApp, WINDOW_INITIAL_HEIGHT_PX, WINDOW_MIN_HEIGHT_PX, WINDOW_TITLE, WINDOW_WIDTH_PX,
-};
+use asusfangui::app::{installed_icon_path, load_app_icon_bytes, FanSwitcherApp};
+use asusfangui::tray::{start_tray_or_present, StartupOutcome};
 use asusfangui::views::CloseWindow;
 
 fn main() {
-    application().run(|cx: &mut App| {
+    let minimized = env::args().skip(1).any(|arg| arg == "--minimized");
+
+    application().run(move |cx: &mut App| {
+        cx.set_quit_mode(QuitMode::Explicit);
         cx.bind_keys([KeyBinding::new("escape", CloseWindow, None)]);
 
-        let bounds = Bounds::centered(
-            None,
-            size(px(WINDOW_WIDTH_PX), px(WINDOW_INITIAL_HEIGHT_PX)),
-            cx,
-        );
+        let app_entity = cx.new(|cx| FanSwitcherApp::new(cx.focus_handle(), cx));
+        let initial_snapshot = app_entity.read(cx).build_tray_snapshot();
+        let icon_png = load_app_icon_bytes();
+        let icon_theme_path = installed_icon_path().and_then(|p| p.parent().map(Into::into));
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(WINDOW_TITLE.into()),
-                ..Default::default()
-            }),
-            is_resizable: false,
-            window_min_size: Some(size(px(WINDOW_WIDTH_PX), px(WINDOW_MIN_HEIGHT_PX))),
-            app_id: Some("asusfangui".to_string()),
-            ..Default::default()
-        };
-
-        let open_task = cx.open_window(options, |window, cx| {
-            cx.new(|cx| {
-                let focus_handle = cx.focus_handle();
-                focus_handle.focus(window, cx);
-                FanSwitcherApp::new(focus_handle, cx)
-            })
-        });
-
-        cx.spawn(async move |cx: &mut AsyncApp| {
-            let main_handle = match open_task.await {
-                Ok(handle) => handle,
-                Err(err) => {
-                    eprintln!("failed to open main window: {err}");
-                    cx.update(|cx| cx.quit());
-                    return;
-                }
-            };
-
-            cx.update(|cx| {
-                let Ok(app_entity) = main_handle.entity(cx) else {
+        let (tray, commands, available_at_start) =
+            match start_tray_or_present(initial_snapshot, icon_png, icon_theme_path, minimized) {
+                StartupOutcome::AlreadyRunning => {
                     cx.quit();
                     return;
-                };
-                let main_window_id: WindowId = AnyWindowHandle::from(main_handle).window_id();
+                }
+                StartupOutcome::Started {
+                    tray,
+                    commands,
+                    available_at_start,
+                } => (Arc::new(tray), commands, available_at_start),
+            };
 
-                cx.on_window_closed(move |cx, closed_id| {
-                    if closed_id == main_window_id {
-                        let (settings_win, logs_win) = app_entity.update(cx, |this, _| {
-                            (this.settings_window.take(), this.logs_window.take())
-                        });
-                        if let Some(handle) = settings_win {
-                            let _ = handle.update(cx, |_, window, _| window.remove_window());
-                        }
-                        if let Some(handle) = logs_win {
-                            let _ = handle.update(cx, |_, window, _| window.remove_window());
-                        }
-                        cx.quit();
-                        return;
-                    }
-
-                    app_entity.update(cx, |this, _| {
-                        if this
-                            .settings_window
-                            .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
-                        {
-                            this.settings_window = None;
-                        }
-                        if this
-                            .logs_window
-                            .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
-                        {
-                            this.logs_window = None;
-                        }
-                    });
-                })
-                .detach();
-
-                cx.activate(true);
+        let app_for_close = app_entity.clone();
+        cx.on_window_closed(move |cx, closed_id| {
+            app_for_close.update(cx, |this, cx| {
+                if this
+                    .main_window
+                    .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
+                {
+                    this.main_window = None;
+                    this.handle_main_window_closed(cx);
+                    return;
+                }
+                if this
+                    .settings_window
+                    .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
+                {
+                    this.settings_window = None;
+                }
+                if this
+                    .logs_window
+                    .is_some_and(|h| AnyWindowHandle::from(h).window_id() == closed_id)
+                {
+                    this.logs_window = None;
+                }
             });
         })
         .detach();
+
+        app_entity.update(cx, |this, cx| {
+            this.attach_tray(tray, commands, cx);
+            if !(minimized && available_at_start) {
+                this.open_main_window(cx);
+            }
+        });
     });
 }

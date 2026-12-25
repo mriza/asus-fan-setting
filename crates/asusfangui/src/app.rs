@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use asus_fan_core::controller::{FanController, StatusPayload};
 use asus_fan_core::event_log::{EventLog, LogEntry, MAX_LOG_ENTRIES};
@@ -23,14 +23,16 @@ use gpui::{
     WindowBounds, WindowHandle, WindowOptions,
 };
 
-use crate::logs_model::LogFilter;
+use crate::logs_model::{latest_alert_level, LogFilter};
 use crate::logs_view::LogsView;
 use crate::settings_store::{
-    load_settings, resolve_settings_path, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
-    MIN_POLL_INTERVAL_SECS,
+    load_settings, resolve_settings_path, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
 };
 use crate::settings_view::SettingsView;
+use crate::tray::TrayHandle;
+use crate::tray_model::{should_minimize_on_close, TrayCommand, TraySnapshot};
 use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
+use crate::views::MainWindowView;
 
 pub const WINDOW_TITLE: &str = "ASUS Fan Curve Switcher";
 pub const WINDOW_WIDTH_PX: f32 = 500.0;
@@ -45,6 +47,8 @@ pub const LOGS_WINDOW_HEIGHT_PX: f32 = 480.0;
 const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
 const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+const TRAY_COMMAND_INTERVAL: Duration = Duration::from_millis(150);
+const WATCHER_LOST_GRACE: Duration = Duration::from_secs(10);
 
 const BUNDLED_ICON_PNG: &[u8] = include_bytes!("../../../assets/asus-rog.png");
 
@@ -284,16 +288,16 @@ fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn installed_gui_path() -> Option<PathBuf> {
+pub(crate) fn installed_gui_path() -> Option<PathBuf> {
     user_home_dir().map(|h| h.join(".local/bin/asusfangui"))
 }
 
-fn installed_icon_path() -> Option<PathBuf> {
+pub fn installed_icon_path() -> Option<PathBuf> {
     user_home_dir().map(|h| h.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"))
 }
 
 /// Load the app icon from `~/.local/share/icons/...` or fall back to the embedded PNG.
-fn load_app_icon_bytes() -> Vec<u8> {
+pub fn load_app_icon_bytes() -> Vec<u8> {
     if let Some(path) = installed_icon_path() {
         if let Ok(bytes) = fs::read(path) {
             if !bytes.is_empty() {
@@ -441,10 +445,18 @@ pub struct FanSwitcherApp {
     pub events_log_path: PathBuf,
     pub event_log: EventLog,
     pub log_entries: Vec<LogEntry>,
+    pub main_window: Option<WindowHandle<MainWindowView>>,
     pub settings_window: Option<WindowHandle<SettingsView>>,
     pub logs_window: Option<WindowHandle<LogsView>>,
+    pub minimize_to_tray: bool,
+    pub start_minimized: bool,
+    pub tray: Option<Arc<TrayHandle>>,
+    main_opening: bool,
     settings_opening: bool,
     logs_opening: bool,
+    quitting: bool,
+    update_check_gen: u64,
+    watcher_lost_deadline: Option<Instant>,
     stop_poll: Arc<AtomicBool>,
     _poll_thread: Option<JoinHandle<()>>,
 }
@@ -468,10 +480,12 @@ impl FanSwitcherApp {
         let initial_logs = event_log.read_recent(MAX_LOG_ENTRIES);
 
         let settings_path = resolve_settings_path();
-        let initial_poll_secs = settings_path
+        let initial_settings = settings_path
             .as_ref()
-            .map(|path| load_settings(path).poll_interval_secs)
-            .unwrap_or(DEFAULT_POLL_INTERVAL_SECS)
+            .map(|path| load_settings(path))
+            .unwrap_or_default();
+        let initial_poll_secs = initial_settings
+            .poll_interval_secs
             .clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS);
         let poll_interval_secs = Arc::new(AtomicU64::new(initial_poll_secs));
         let poll_secs_for_thread = Arc::clone(&poll_interval_secs);
@@ -555,6 +569,7 @@ impl FanSwitcherApp {
                     if let Some(entries) = latest_logs {
                         this.log_entries = entries;
                     }
+                    this.push_tray_snapshot();
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -586,13 +601,253 @@ impl FanSwitcherApp {
             events_log_path,
             event_log,
             log_entries: initial_logs,
+            main_window: None,
             settings_window: None,
             logs_window: None,
+            minimize_to_tray: initial_settings.minimize_to_tray,
+            start_minimized: initial_settings.start_minimized,
+            tray: None,
+            main_opening: false,
             settings_opening: false,
             logs_opening: false,
+            quitting: false,
+            update_check_gen: 0,
+            watcher_lost_deadline: None,
             stop_poll,
             _poll_thread: poll_thread,
         }
+    }
+
+    /// Build a pure snapshot of current state for the system tray tooltip and menu.
+    pub fn build_tray_snapshot(&self) -> TraySnapshot {
+        TraySnapshot {
+            initialized: self.status.initialized,
+            user_mode: self.status.user_mode.clone(),
+            effective_profile: self.status.effective_profile.clone(),
+            system_power_mode: self.status.system_power_mode.clone(),
+            cpu_temp_c: self.status.temperatures.cpu_c.map(|t| t.round() as i32),
+            cpu_rpm: self.status.fan_rpm.get("cpu").copied().flatten(),
+            gpu_label: format_gpu_temp(&self.status.temperatures),
+            gpu_rpm: self.status.fan_rpm.get("gpu").copied().flatten(),
+            alert_level: latest_alert_level(&self.log_entries),
+            busy: self.busy,
+        }
+    }
+
+    fn push_tray_snapshot(&self) {
+        if let Some(tray) = &self.tray {
+            tray.update_snapshot(self.build_tray_snapshot());
+        }
+    }
+
+    /// Return whether a `StatusNotifierWatcher` currently has this tray item registered.
+    pub fn tray_available(&self) -> bool {
+        self.tray.as_ref().is_some_and(|t| t.is_available())
+    }
+
+    /// Update the in-memory `minimize_to_tray` setting.
+    pub fn set_minimize_to_tray(&mut self, enabled: bool) {
+        self.minimize_to_tray = enabled;
+    }
+
+    /// Update the in-memory `start_minimized` setting.
+    pub fn set_start_minimized(&mut self, enabled: bool) {
+        self.start_minimized = enabled;
+    }
+
+    /// Attach the tray backend handle and start polling incoming D-Bus tray commands.
+    pub fn attach_tray(
+        &mut self,
+        tray: Arc<TrayHandle>,
+        commands: mpsc::Receiver<TrayCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tray = Some(tray);
+        self.push_tray_snapshot();
+
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(TRAY_COMMAND_INTERVAL).await;
+            let mut batch = Vec::new();
+            let mut disconnected = false;
+            loop {
+                match commands.try_recv() {
+                    Ok(cmd) => batch.push(cmd),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+
+            let updated = weak.update(cx, |this, cx| {
+                for cmd in batch {
+                    this.handle_tray_command(cmd, cx);
+                }
+                if this
+                    .watcher_lost_deadline
+                    .is_some_and(|d| Instant::now() >= d)
+                {
+                    this.watcher_lost_deadline = None;
+                    if !this.tray_available()
+                        && this.main_window.is_none()
+                        && this.settings_window.is_none()
+                        && this.logs_window.is_none()
+                    {
+                        this.open_main_window(cx);
+                    }
+                }
+            });
+            if updated.is_err() || disconnected {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn handle_tray_command(&mut self, cmd: TrayCommand, cx: &mut Context<Self>) {
+        match cmd {
+            TrayCommand::ShowMainWindow => self.open_main_window(cx),
+            TrayCommand::ToggleMainWindow => {
+                if self.main_window.is_some() && self.tray_available() {
+                    if let Some(handle) = self.main_window.take() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    cx.notify();
+                } else {
+                    self.open_main_window(cx);
+                }
+            }
+            TrayCommand::OpenSettings => self.open_settings_window(cx),
+            TrayCommand::OpenLogs => self.open_logs_window(None, cx),
+            TrayCommand::OpenCheckUpdate => {
+                self.open_main_window(cx);
+                self.open_update_check(cx);
+            }
+            TrayCommand::SelectMode(mode) => {
+                if self.status.initialized && !self.busy {
+                    self.apply_mode(mode, true, cx);
+                }
+            }
+            TrayCommand::WatcherLost => {
+                if self.main_window.is_none()
+                    && self.settings_window.is_none()
+                    && self.logs_window.is_none()
+                {
+                    self.watcher_lost_deadline = Some(Instant::now() + WATCHER_LOST_GRACE);
+                }
+            }
+            TrayCommand::WatcherAvailable => {
+                self.watcher_lost_deadline = None;
+            }
+            TrayCommand::Quit => self.quit_app(cx),
+        }
+    }
+
+    /// Open the single-instance main switcher window, or focus it if already open.
+    pub fn open_main_window(&mut self, cx: &mut Context<Self>) {
+        self.watcher_lost_deadline = None;
+
+        if let Some(handle) = self.main_window {
+            let focused = handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    cx.activate(true);
+                })
+                .is_ok();
+            if focused {
+                cx.notify();
+                return;
+            }
+            self.main_window = None;
+        }
+        if self.main_opening {
+            cx.notify();
+            return;
+        }
+
+        let app_entity = cx.entity().clone();
+        let bounds = Bounds::centered(
+            None,
+            size(px(WINDOW_WIDTH_PX), px(WINDOW_INITIAL_HEIGHT_PX)),
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            is_resizable: false,
+            window_min_size: Some(size(px(WINDOW_WIDTH_PX), px(WINDOW_MIN_HEIGHT_PX))),
+            app_id: Some("asusfangui".to_string()),
+            ..Default::default()
+        };
+
+        self.main_opening = true;
+        let task = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                focus_handle.focus(window, cx);
+                MainWindowView::new(app_entity, focus_handle, cx)
+            })
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.main_opening = false;
+                if let Ok(handle) = result {
+                    this.main_window = Some(handle);
+                    cx.activate(true);
+                } else {
+                    eprintln!("failed to open main window");
+                    if !this.tray_available() {
+                        this.quit_app(cx);
+                        return;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Respond to the main window closing: minimize to tray when permitted, else quit.
+    pub fn handle_main_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.quitting || !should_minimize_on_close(self.minimize_to_tray, self.tray_available())
+        {
+            self.quit_app(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Cleanly close all windows, shut down the D-Bus tray handle, and quit the app.
+    pub fn quit_app(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.watcher_lost_deadline = None;
+
+        let main_win = self.main_window.take();
+        let settings_win = self.settings_window.take();
+        let logs_win = self.logs_window.take();
+
+        if let Some(handle) = main_win {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        if let Some(handle) = settings_win {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        if let Some(handle) = logs_win {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        if let Some(tray) = &self.tray {
+            tray.shutdown();
+        }
+        cx.quit();
     }
 
     /// Update the live telemetry polling interval (clamped to `1..=30` seconds).
@@ -606,6 +861,7 @@ impl FanSwitcherApp {
     /// Re-read the event log directly (lock-free) and notify observers.
     pub fn refresh_logs(&mut self, cx: &mut Context<Self>) {
         self.log_entries = self.event_log.read_recent(MAX_LOG_ENTRIES);
+        self.push_tray_snapshot();
         cx.notify();
     }
 
@@ -832,6 +1088,7 @@ impl FanSwitcherApp {
                 this.manual_profile = manual;
                 this.status = payload;
                 this.log_entries = logs;
+                this.push_tray_snapshot();
                 cx.notify();
             });
         })
@@ -847,6 +1104,7 @@ impl FanSwitcherApp {
         self.tools_menu_open = false;
         self.manual_dropdown_open = false;
         self.feedback = Some((false, "Setting up profiles…".to_string()));
+        self.push_tray_snapshot();
         cx.notify();
 
         let (tx, rx) = mpsc::channel();
@@ -888,14 +1146,19 @@ impl FanSwitcherApp {
     }
 
     pub fn apply_choice(&mut self, cx: &mut Context<Self>) {
+        let mode = effective_cli_mode(self.mode_choice, &self.manual_profile);
+        self.apply_mode(mode, false, cx);
+    }
+
+    fn apply_mode(&mut self, mode: String, reveal_on_error: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let mode = effective_cli_mode(self.mode_choice, &self.manual_profile);
         self.busy = true;
         self.tools_menu_open = false;
         self.manual_dropdown_open = false;
         self.feedback = Some((false, format!("Applying mode '{mode}'…")));
+        self.push_tray_snapshot();
         cx.notify();
 
         let applied_mode = mode.clone();
@@ -929,6 +1192,9 @@ impl FanSwitcherApp {
                     Err(err) => {
                         this.feedback = Some((true, format_command_error("Apply failed", &err)));
                         this.refresh_logs(cx);
+                        if reveal_on_error && this.main_window.is_none() {
+                            this.open_main_window(cx);
+                        }
                     }
                 }
             });
@@ -958,6 +1224,7 @@ impl FanSwitcherApp {
         self.confirm_reset_open = false;
         self.busy = true;
         self.feedback = Some((false, "Resetting to Factory Default…".to_string()));
+        self.push_tray_snapshot();
         cx.notify();
 
         let (tx, rx) = mpsc::channel();
@@ -999,13 +1266,20 @@ impl FanSwitcherApp {
 
     fn dispatch_update_event(&mut self, event: UpdateEvent, cx: &mut Context<Self>) {
         let prev = std::mem::replace(&mut self.update_modal, UpdateModalState::Hidden);
+        let canceled_check =
+            matches!(prev, UpdateModalState::Checking) && matches!(event, UpdateEvent::Close);
         let (next, action) = prev.transition(event);
+        if canceled_check {
+            self.update_check_gen = self.update_check_gen.wrapping_add(1);
+        }
         self.update_modal = next;
         cx.notify();
 
         match action {
             UpdateAction::None => {}
             UpdateAction::CheckLatest => {
+                self.update_check_gen = self.update_check_gen.wrapping_add(1);
+                let check_gen = self.update_check_gen;
                 let (tx, rx) = mpsc::channel();
                 thread::spawn(move || {
                     let _ = tx.send(check_latest_release(APP_VERSION));
@@ -1024,6 +1298,9 @@ impl FanSwitcherApp {
                         }
                     };
                     let _ = weak.update(cx, |this, cx| {
+                        if this.update_check_gen != check_gen {
+                            return;
+                        }
                         let ev = match result {
                             Ok(info) => UpdateEvent::CheckSucceeded(info),
                             Err(err) => UpdateEvent::CheckFailed(err.to_string()),
@@ -1058,6 +1335,11 @@ impl FanSwitcherApp {
                             let parsed = serde_json::from_str::<SelfUpdateResult>(&stdout);
                             match parsed {
                                 Ok(res) if res.ok && res.status == "updated" => {
+                                    // Release the single-instance D-Bus name before spawning the
+                                    // replacement binary so it does not exit as a duplicate.
+                                    if let Some(tray) = &this.tray {
+                                        tray.shutdown();
+                                    }
                                     if let Err(err) = spawn_detached_self() {
                                         this.dispatch_update_event(
                                             UpdateEvent::UpdateFailed(format!(
@@ -1069,7 +1351,7 @@ impl FanSwitcherApp {
                                         return;
                                     }
                                     this.dispatch_update_event(UpdateEvent::UpdateSucceeded, cx);
-                                    cx.quit();
+                                    this.quit_app(cx);
                                 }
                                 Ok(res) if res.ok && res.status == "up_to_date" => {
                                     this.update_modal = UpdateModalState::UpToDate {
