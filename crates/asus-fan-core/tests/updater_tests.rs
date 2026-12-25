@@ -158,7 +158,10 @@ fn sha256_verification_rejects_mismatch_and_missing_entry() {
     );
 
     assert!(matches!(
-        parse_sha256_for_asset("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n", "install.sh"),
+        parse_sha256_for_asset(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n",
+            "install.sh"
+        ),
         Err(AsusFanError::UpdateFailed(_))
     ));
 }

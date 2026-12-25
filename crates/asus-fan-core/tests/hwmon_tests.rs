@@ -55,10 +55,7 @@ fn discover_single_fan_zenbook() {
     let rpm = read_fan_rpm(&dev);
     assert_eq!(
         rpm,
-        BTreeMap::from([
-            ("cpu".to_string(), Some(2100)),
-            ("gpu".to_string(), None),
-        ])
+        BTreeMap::from([("cpu".to_string(), Some(2100)), ("gpu".to_string(), None),])
     );
 
     assert!(read_enable(&dev, "pwm2").is_err());
@@ -223,10 +220,7 @@ fn discover_uses_override_env_dir() {
     assert_eq!(dev.temp_scale, 1000);
     assert_eq!(
         read_fan_rpm(&dev),
-        BTreeMap::from([
-            ("cpu".to_string(), Some(3100)),
-            ("gpu".to_string(), None),
-        ])
+        BTreeMap::from([("cpu".to_string(), Some(3100)), ("gpu".to_string(), None),])
     );
 
     let bad_env = HashMap::from([(

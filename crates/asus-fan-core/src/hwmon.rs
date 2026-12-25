@@ -190,8 +190,7 @@ fn discover_rpm_dir(hwmon_root: &Path, env: &HashMap<String, String>) -> Option<
     }
 
     sorted_hwmon_dirs(hwmon_root).into_iter().find(|entry| {
-        read_text_safe(&entry.join("name")).as_deref() == Some("asus")
-            && has_any_fan_input(entry)
+        read_text_safe(&entry.join("name")).as_deref() == Some("asus") && has_any_fan_input(entry)
     })
 }
 
@@ -278,7 +277,8 @@ pub fn read_channel_curve(
         let pwm_path = device
             .curve_dir
             .join(format!("{channel}_auto_point{idx}_pwm"));
-        let (Some(temp_raw), Some(pwm_raw)) = (read_text_safe(&temp_path), read_text_safe(&pwm_path))
+        let (Some(temp_raw), Some(pwm_raw)) =
+            (read_text_safe(&temp_path), read_text_safe(&pwm_path))
         else {
             return Err(AsusFanError::HwmonNotFound(format!(
                 "Failed to read point {idx} of channel {channel} in {}",

@@ -32,16 +32,16 @@ fn write_executable(path: &Path, content: &str) {
 }
 
 fn current_user_and_home() -> (String, String) {
-    let user_out = Command::new("id")
-        .arg("-un")
-        .output()
-        .expect("id -un");
+    let user_out = Command::new("id").arg("-un").output().expect("id -un");
     assert!(user_out.status.success(), "id -un failed");
     let user = String::from_utf8(user_out.stdout)
         .expect("utf8 user")
         .trim()
         .to_string();
-    assert!(!user.is_empty() && user != "root", "test must run as non-root");
+    assert!(
+        !user.is_empty() && user != "root",
+        "test must run as non-root"
+    );
 
     let passwd_out = Command::new("getent")
         .args(["passwd", &user])
@@ -73,9 +73,17 @@ fn create_release_fixtures(
     fs::create_dir_all(stage_dir.join("assets")).unwrap();
 
     fs::write(stage_dir.join("asusfanctl"), ctl_bytes).unwrap();
-    fs::set_permissions(stage_dir.join("asusfanctl"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        stage_dir.join("asusfanctl"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     fs::write(stage_dir.join("asusfangui"), gui_bytes).unwrap();
-    fs::set_permissions(stage_dir.join("asusfangui"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        stage_dir.join("asusfangui"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
 
     for unit in [
         "asus-fan-boot.service",
@@ -125,11 +133,7 @@ fn create_release_fixtures(
     .unwrap();
 
     let api_json_path = dir.join("latest.json");
-    fs::write(
-        &api_json_path,
-        format!(r#"{{"tag_name": "{tag}"}}"#),
-    )
-    .unwrap();
+    fs::write(&api_json_path, format!(r#"{{"tag_name": "{tag}"}}"#)).unwrap();
 
     (tarball_path, checksums_path, api_json_path)
 }
@@ -281,9 +285,18 @@ fn scripts_pass_bash_syntax_check_and_are_executable() {
 fn systemd_units_point_to_asusfanctl_only() {
     let root = repo_root();
     let expected = [
-        ("systemd/asus-fan-boot.service", "ExecStart=/usr/local/bin/asusfanctl sync"),
-        ("systemd/asus-fan-wake.service", "ExecStart=/usr/local/bin/asusfanctl sync"),
-        ("systemd/asus-fan-watch.service", "ExecStart=/usr/local/bin/asusfanctl watch"),
+        (
+            "systemd/asus-fan-boot.service",
+            "ExecStart=/usr/local/bin/asusfanctl sync",
+        ),
+        (
+            "systemd/asus-fan-wake.service",
+            "ExecStart=/usr/local/bin/asusfanctl sync",
+        ),
+        (
+            "systemd/asus-fan-watch.service",
+            "ExecStart=/usr/local/bin/asusfanctl watch",
+        ),
     ];
     for (rel, exec_line) in expected {
         let content = fs::read_to_string(root.join(rel)).expect(rel);
@@ -342,7 +355,11 @@ fn install_sh_has_no_distro_package_managers_python_or_piped_exec_sudo() {
         .lines()
         .filter(|line| line.contains("curl "))
         .collect();
-    assert_eq!(curl_lines.len(), 3, "expected 3 curl invocations in install.sh");
+    assert_eq!(
+        curl_lines.len(),
+        3,
+        "expected 3 curl invocations in install.sh"
+    );
     for line in curl_lines {
         assert!(
             line.contains("--connect-timeout 15") && line.contains("--max-time "),
@@ -388,7 +405,12 @@ exit 0
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn bash -s");
-    child.stdin.take().unwrap().write_all(&install_bytes).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&install_bytes)
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
@@ -466,7 +488,11 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
     let user_home_in_root = test_root.join(home.trim_start_matches('/'));
     fs::create_dir_all(user_home_in_root.join(".local/bin")).unwrap();
 
-    fs::write(test_root.join("opt/asus-fan-ctl/bin/asusfanctl"), b"OLD_CTL").unwrap();
+    fs::write(
+        test_root.join("opt/asus-fan-ctl/bin/asusfanctl"),
+        b"OLD_CTL",
+    )
+    .unwrap();
     fs::write(user_home_in_root.join(".local/bin/asusfangui"), b"OLD_GUI").unwrap();
     fs::write(
         test_root.join("var/lib/asus-fan-ctl/factory_default.json"),
@@ -551,7 +577,9 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
         fs::read_to_string(test_root.join("var/lib/asus-fan-ctl/config.json")).unwrap(),
         r#"{"active_mode":"balanced"}"#
     );
-    assert!(test_root.join("var/lib/asus-fan-ctl/factory_default.json").exists());
+    assert!(test_root
+        .join("var/lib/asus-fan-ctl/factory_default.json")
+        .exists());
 
     // Case C: clean --from-updater success
     let log_c = tmp.path().join("sys_c.log");
@@ -577,9 +605,16 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
         b"NEW_CTL_031"
     );
     let installed_uninstall = test_root.join("opt/asus-fan-ctl/uninstall.sh");
-    assert!(installed_uninstall.is_file(), "uninstall.sh must be installed in /opt/asus-fan-ctl/");
+    assert!(
+        installed_uninstall.is_file(),
+        "uninstall.sh must be installed in /opt/asus-fan-ctl/"
+    );
     assert_eq!(
-        fs::metadata(&installed_uninstall).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&installed_uninstall)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o755
     );
     assert_eq!(
@@ -642,14 +677,21 @@ fn local_install_migrates_v1_v2_and_cleans_legacy_python_artifacts() {
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    write_executable(&payload_dir.join("asusfanctl"), "#!/bin/sh\necho '{\"ok\":true}'\n");
+    write_executable(
+        &payload_dir.join("asusfanctl"),
+        "#!/bin/sh\necho '{\"ok\":true}'\n",
+    );
     write_executable(&payload_dir.join("asusfangui"), "#!/bin/sh\nexit 0\n");
     for unit in [
         "asus-fan-boot.service",
         "asus-fan-wake.service",
         "asus-fan-watch.service",
     ] {
-        fs::copy(root.join("systemd").join(unit), payload_dir.join("systemd").join(unit)).unwrap();
+        fs::copy(
+            root.join("systemd").join(unit),
+            payload_dir.join("systemd").join(unit),
+        )
+        .unwrap();
     }
     fs::copy(
         root.join("desktop/asusfangui.desktop.in"),
@@ -693,7 +735,11 @@ fn local_install_migrates_v1_v2_and_cleans_legacy_python_artifacts() {
     }
 
     fs::create_dir_all(test_root.join("var/lib/asus-fan-ctl")).unwrap();
-    fs::write(test_root.join("var/lib/asus-fan-ctl/factory_backup.env"), "V1").unwrap();
+    fs::write(
+        test_root.join("var/lib/asus-fan-ctl/factory_backup.env"),
+        "V1",
+    )
+    .unwrap();
     fs::write(test_root.join("var/lib/asus-fan-ctl/mode"), "balanced").unwrap();
     let user_home_in_root = test_root.join(home.trim_start_matches('/'));
     fs::create_dir_all(&user_home_in_root).unwrap();
@@ -751,7 +797,10 @@ fn local_install_migrates_v1_v2_and_cleans_legacy_python_artifacts() {
     ] {
         let link = test_root.join("etc/systemd/system").join(unit);
         assert!(
-            fs::symlink_metadata(&link).unwrap().file_type().is_symlink(),
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
             "expected symlink for {unit}"
         );
     }
@@ -880,10 +929,7 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
     assert!(sys_calls.contains("systemctl daemon-reload"));
 
     for rel in seeded_files {
-        assert!(
-            !test_root.join(rel).exists(),
-            "expected removed: {rel}"
-        );
+        assert!(!test_root.join(rel).exists(), "expected removed: {rel}");
     }
     assert!(!test_root.join("opt/asus-fan-ctl").exists());
     assert!(!test_root.join("var/lib/asus-fan-ctl").exists());

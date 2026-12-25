@@ -7,8 +7,8 @@ use asus_fan_core::curves::{
 };
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::power_mode::{
-    display_power_mode_label, normalize_power_mode, read_system_power_mode,
-    resolve_target_profile, SYSTEM_POWER_MODES, USER_MODES,
+    display_power_mode_label, normalize_power_mode, read_system_power_mode, resolve_target_profile,
+    SYSTEM_POWER_MODES, USER_MODES,
 };
 use tempfile::TempDir;
 
@@ -188,10 +188,16 @@ fn pct_pwm_rounding_parity_and_bounds() {
     assert_eq!(pwm_to_pct(255).unwrap(), 100);
 
     for bad in [-1, 101, i32::MIN, i32::MAX] {
-        assert!(matches!(pct_to_pwm(bad), Err(AsusFanError::InvalidCurve(_))));
+        assert!(matches!(
+            pct_to_pwm(bad),
+            Err(AsusFanError::InvalidCurve(_))
+        ));
     }
     for bad in [-1, 256, i32::MIN, i32::MAX] {
-        assert!(matches!(pwm_to_pct(bad), Err(AsusFanError::InvalidCurve(_))));
+        assert!(matches!(
+            pwm_to_pct(bad),
+            Err(AsusFanError::InvalidCurve(_))
+        ));
     }
 }
 
@@ -410,7 +416,10 @@ fn generate_custom_profiles_fan_counts_and_empty_error() {
         generate_custom_profiles(&BTreeMap::from([("pwm1".to_string(), base_fac.clone())]))
             .unwrap();
     for prof in CUSTOM_PROFILE_NAMES {
-        assert_eq!(one_fan[prof].keys().cloned().collect::<Vec<_>>(), vec!["pwm1"]);
+        assert_eq!(
+            one_fan[prof].keys().cloned().collect::<Vec<_>>(),
+            vec!["pwm1"]
+        );
     }
 
     let three_fan = generate_custom_profiles(&BTreeMap::from([
@@ -455,7 +464,11 @@ fn power_mode_normalization_and_labels() {
         "laptop-battery-powersave",
         "  POWER SAVE  ",
     ] {
-        assert_eq!(normalize_power_mode(Some(raw)), "quiet", "failed for {raw:?}");
+        assert_eq!(
+            normalize_power_mode(Some(raw)),
+            "quiet",
+            "failed for {raw:?}"
+        );
     }
 
     for raw in ["balanced", "Balanced", "mystery-profile", "", "   "] {
@@ -531,7 +544,10 @@ fn resolve_target_profile_matrix_and_invalid_mode() {
     assert_eq!(SYSTEM_POWER_MODES, ["quiet", "balanced", "performance"]);
 
     for sys_mode in SYSTEM_POWER_MODES {
-        assert_eq!(resolve_target_profile("factory", sys_mode).unwrap(), "factory");
+        assert_eq!(
+            resolve_target_profile("factory", sys_mode).unwrap(),
+            "factory"
+        );
         assert_eq!(resolve_target_profile("auto", sys_mode).unwrap(), sys_mode);
         assert_eq!(resolve_target_profile("quiet", sys_mode).unwrap(), "quiet");
         assert_eq!(

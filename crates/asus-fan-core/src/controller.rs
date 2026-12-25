@@ -108,11 +108,9 @@ fn format_curve_map(
             let pts: Vec<CurvePointJson> = points
                 .iter()
                 .filter_map(|&(temp_c, pwm)| {
-                    pwm_to_pct(pwm).ok().map(|pct| CurvePointJson {
-                        temp_c,
-                        pwm,
-                        pct,
-                    })
+                    pwm_to_pct(pwm)
+                        .ok()
+                        .map(|pct| CurvePointJson { temp_c, pwm, pct })
                 })
                 .collect();
             formatted.insert(ch.clone(), pts);

@@ -111,7 +111,10 @@ const PERFORMANCE_PWM3: PctCurve = [
 
 /// Return the base percentage curve for a custom profile and `pwm<N>` channel.
 /// Channels beyond `pwm3` (e.g. `pwm4`) reuse the `pwm3` baseline.
-pub fn base_curve_for_channel(profile: &str, channel: &str) -> Result<&'static PctCurve, AsusFanError> {
+pub fn base_curve_for_channel(
+    profile: &str,
+    channel: &str,
+) -> Result<&'static PctCurve, AsusFanError> {
     match profile {
         "quiet" => Ok(match channel {
             "pwm1" => &QUIET_PWM1,

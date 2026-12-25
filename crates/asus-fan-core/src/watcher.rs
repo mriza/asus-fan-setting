@@ -85,11 +85,7 @@ fn wait_for_stop_or_timeout(stop: &AtomicBool, timeout: Duration) {
     }
 }
 
-fn wait_for_wakeup_or_stop(
-    wake: &(Mutex<bool>, Condvar),
-    stop: &AtomicBool,
-    timeout: Duration,
-) {
+fn wait_for_wakeup_or_stop(wake: &(Mutex<bool>, Condvar), stop: &AtomicBool, timeout: Duration) {
     let (lock, cvar) = wake;
     let deadline = Instant::now() + timeout;
     let mut awakened = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -98,7 +94,9 @@ fn wait_for_wakeup_or_stop(
         if now >= deadline {
             break;
         }
-        let slice = deadline.saturating_duration_since(now).min(STOP_CHECK_SLICE);
+        let slice = deadline
+            .saturating_duration_since(now)
+            .min(STOP_CHECK_SLICE);
         let (guard, _) = cvar
             .wait_timeout(awakened, slice)
             .unwrap_or_else(|e| e.into_inner());
@@ -331,9 +329,7 @@ impl FanWatcher {
                 break;
             }
             if pending_event.load(Ordering::Acquire) {
-                while pending_event.swap(false, Ordering::AcqRel)
-                    && !stop.load(Ordering::Acquire)
-                {
+                while pending_event.swap(false, Ordering::AcqRel) && !stop.load(Ordering::Acquire) {
                     wait_for_stop_or_timeout(&stop, self.debounce);
                 }
             }

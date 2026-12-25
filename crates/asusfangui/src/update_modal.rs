@@ -54,9 +54,7 @@ impl UpdateModalState {
                 Self::Hidden | Self::UpToDate { .. } | Self::Ahead { .. } | Self::Error { .. },
                 UpdateEvent::OpenAndCheck,
             ) => (Self::Checking, UpdateAction::CheckLatest),
-            (Self::Error { .. }, UpdateEvent::Retry) => {
-                (Self::Checking, UpdateAction::CheckLatest)
-            }
+            (Self::Error { .. }, UpdateEvent::Retry) => (Self::Checking, UpdateAction::CheckLatest),
             (Self::Checking, UpdateEvent::CheckSucceeded(info)) => match info.relation {
                 UpdateRelation::Outdated => (Self::Available { info }, UpdateAction::None),
                 UpdateRelation::UpToDate => (

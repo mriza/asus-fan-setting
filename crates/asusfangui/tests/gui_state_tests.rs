@@ -255,7 +255,13 @@ fn window_dimensions_fit_initialized_view() {
 fn build_privileged_cmd_uses_sudo_n_and_respects_override() {
     assert_eq!(
         build_privileged_cmd_with_override(&["set-mode", "balanced"], None),
-        vec!["sudo", "-n", "/usr/local/bin/asusfanctl", "set-mode", "balanced"]
+        vec![
+            "sudo",
+            "-n",
+            "/usr/local/bin/asusfanctl",
+            "set-mode",
+            "balanced"
+        ]
     );
     assert_eq!(
         build_privileged_cmd_with_override(&["self-update"], Some("")),

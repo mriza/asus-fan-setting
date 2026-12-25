@@ -126,9 +126,9 @@ MUTATIONS: tuple[MutationSpec, ...] = (
         defect_id="updater-allow-non-https-url",
         property_id="core-invariants",
         rel_file="crates/asus-fan-core/src/updater.rs",
-        target="""    let rest = url.strip_prefix("https://").ok_or_else(|| {
-        AsusFanError::UpdateFailed(format!("Refusing non-HTTPS URL: {url}"))
-    })?;""",
+        target="""    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| AsusFanError::UpdateFailed(format!("Refusing non-HTTPS URL: {url}")))?;""",
         replacement="""    let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

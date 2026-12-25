@@ -472,7 +472,9 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
         "0".repeat(64)
     );
 
-    if parse_sha256_for_asset(&checksums, INSTALL_SCRIPT_ASSET_NAME).ok().as_deref()
+    if parse_sha256_for_asset(&checksums, INSTALL_SCRIPT_ASSET_NAME)
+        .ok()
+        .as_deref()
         != Some(good_digest.as_str())
     {
         push_failure(
@@ -495,8 +497,11 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
             "verify_sha256_bytes accepted tampered bytes".to_string(),
         );
     }
-    if parse_sha256_for_asset(&format!("{}  other.tar.gz\n", "a".repeat(64)), INSTALL_SCRIPT_ASSET_NAME)
-        .is_ok()
+    if parse_sha256_for_asset(
+        &format!("{}  other.tar.gz\n", "a".repeat(64)),
+        INSTALL_SCRIPT_ASSET_NAME,
+    )
+    .is_ok()
     {
         push_failure(
             failures,
@@ -563,10 +568,8 @@ fn run_verification(target_property: Option<&str>) -> i32 {
         }
     }
 
-    let mut failures: BTreeMap<&'static str, Vec<String>> = PROPERTY_IDS
-        .iter()
-        .map(|&id| (id, Vec::new()))
-        .collect();
+    let mut failures: BTreeMap<&'static str, Vec<String>> =
+        PROPERTY_IDS.iter().map(|&id| (id, Vec::new())).collect();
 
     check_domain_and_curve_invariants(&mut failures);
     check_updater_invariants(&mut failures);
@@ -995,7 +998,9 @@ fn run_verification(target_property: Option<&str>) -> i32 {
                 push_failure(
                     &mut failures,
                     "system-liveness",
-                    format!("Liveness failed: uninitialized {st:?} did not reach initialized via setup"),
+                    format!(
+                        "Liveness failed: uninitialized {st:?} did not reach initialized via setup"
+                    ),
                 );
             }
         } else {
@@ -1029,7 +1034,11 @@ fn run_verification(target_property: Option<&str>) -> i32 {
     }
 
     let ids_to_report: Vec<&'static str> = match target_property {
-        Some(pid) => PROPERTY_IDS.iter().copied().filter(|&id| id == pid).collect(),
+        Some(pid) => PROPERTY_IDS
+            .iter()
+            .copied()
+            .filter(|&id| id == pid)
+            .collect(),
         None => PROPERTY_IDS.to_vec(),
     };
 
@@ -1051,7 +1060,11 @@ fn run_verification(target_property: Option<&str>) -> i32 {
         }
     }
 
-    if any_failed { 1 } else { 0 }
+    if any_failed {
+        1
+    } else {
+        0
+    }
 }
 
 fn main() {

@@ -89,7 +89,9 @@ struct GitHubReleasePayload {
 fn parse_semver(raw: &str, label: &str) -> Result<Version, AsusFanError> {
     let trimmed = raw.strip_prefix('v').unwrap_or(raw);
     Version::parse(trimmed).map_err(|err| {
-        AsusFanError::UpdateFailed(format!("Invalid semantic version for {label} ({raw:?}): {err}"))
+        AsusFanError::UpdateFailed(format!(
+            "Invalid semantic version for {label} ({raw:?}): {err}"
+        ))
     })
 }
 
@@ -118,9 +120,9 @@ fn extract_https_host(url: &str) -> Result<String, AsusFanError> {
         )));
     }
 
-    let rest = url.strip_prefix("https://").ok_or_else(|| {
-        AsusFanError::UpdateFailed(format!("Refusing non-HTTPS URL: {url}"))
-    })?;
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| AsusFanError::UpdateFailed(format!("Refusing non-HTTPS URL: {url}")))?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty()
         || authority.contains('@')
@@ -134,7 +136,10 @@ fn extract_https_host(url: &str) -> Result<String, AsusFanError> {
 
     let host = match authority.split_once(':') {
         Some((h, port)) => {
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+            if port.is_empty()
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || port.parse::<u16>().is_err()
+            {
                 return Err(AsusFanError::UpdateFailed(format!(
                     "Invalid port in URL: {url}"
                 )));
@@ -240,9 +245,7 @@ pub fn parse_sha256_for_asset(
     }
 
     matched.ok_or_else(|| {
-        AsusFanError::UpdateFailed(format!(
-            "Missing SHA-256 checksum entry for {asset_name}"
-        ))
+        AsusFanError::UpdateFailed(format!("Missing SHA-256 checksum entry for {asset_name}"))
     })
 }
 

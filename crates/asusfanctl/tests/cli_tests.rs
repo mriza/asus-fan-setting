@@ -61,10 +61,16 @@ impl FakeSysfs {
         for (ch, pts) in [("pwm1", &SAMPLE_CURVE_1), ("pwm2", &SAMPLE_CURVE_2)] {
             for (idx, (t, p)) in pts.iter().enumerate() {
                 let point = idx + 1;
-                fs::write(hw_curve.join(format!("{ch}_auto_point{point}_temp")), format!("{t}\n"))
-                    .unwrap();
-                fs::write(hw_curve.join(format!("{ch}_auto_point{point}_pwm")), format!("{p}\n"))
-                    .unwrap();
+                fs::write(
+                    hw_curve.join(format!("{ch}_auto_point{point}_temp")),
+                    format!("{t}\n"),
+                )
+                .unwrap();
+                fs::write(
+                    hw_curve.join(format!("{ch}_auto_point{point}_pwm")),
+                    format!("{p}\n"),
+                )
+                .unwrap();
             }
             fs::write(hw_curve.join(format!("{ch}_enable")), "2\n").unwrap();
         }
@@ -146,10 +152,7 @@ fn cli_status_uninit_outputs_valid_json() {
 
     assert_eq!(json["initialized"], Value::Bool(false));
     assert_eq!(json["version"], Value::String("0.3.0".to_string()));
-    assert_eq!(
-        json["channels"],
-        serde_json::json!(["pwm1", "pwm2"])
-    );
+    assert_eq!(json["channels"], serde_json::json!(["pwm1", "pwm2"]));
     assert!(json.get("temperatures").is_some());
     assert_eq!(json["temperatures"]["cpu_c"], serde_json::json!(54.0));
 }
@@ -202,7 +205,10 @@ fn cli_full_lifecycle_json_roundtrip() {
         &["--state-dir", &state_arg, "status", "--with-curves"],
     ));
     assert_eq!(status["initialized"], Value::Bool(true));
-    assert_eq!(status["user_mode"], Value::String("performance".to_string()));
+    assert_eq!(
+        status["user_mode"],
+        Value::String("performance".to_string())
+    );
     assert_eq!(
         status["effective_profile"],
         Value::String("performance".to_string())
@@ -228,7 +234,10 @@ fn cli_invalid_mode_returns_exit_2_json_stderr() {
     let sysfs = FakeSysfs::new("balanced");
     let state_arg = sysfs.state_dir.to_string_lossy().to_string();
 
-    let out = run_ctl(&sysfs, &["--state-dir", &state_arg, "set-mode", "warp-speed"]);
+    let out = run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "set-mode", "warp-speed"],
+    );
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty(), "stderr-only on error");
 
@@ -253,9 +262,18 @@ fn cli_sudo_guard_rejects_state_dir_and_ignores_env_overrides() {
     let mut env = HashMap::from([
         ("PATH".to_string(), "/usr/bin".to_string()),
         ("SUDO_USER".to_string(), "alice".to_string()),
-        ("ASUS_FAN_STATE_DIR".to_string(), "/tmp/evil-state".to_string()),
-        ("ASUS_FAN_HWMON_DIR".to_string(), "/tmp/evil-hwmon".to_string()),
-        ("ASUS_FAN_RPM_HWMON_DIR".to_string(), "/tmp/evil-rpm".to_string()),
+        (
+            "ASUS_FAN_STATE_DIR".to_string(),
+            "/tmp/evil-state".to_string(),
+        ),
+        (
+            "ASUS_FAN_HWMON_DIR".to_string(),
+            "/tmp/evil-hwmon".to_string(),
+        ),
+        (
+            "ASUS_FAN_RPM_HWMON_DIR".to_string(),
+            "/tmp/evil-rpm".to_string(),
+        ),
         ("ASUS_FAN_POWER_MODE".to_string(), "quiet".to_string()),
         (
             "ASUS_FAN_PLATFORM_PROFILE_FILE".to_string(),
@@ -374,5 +392,9 @@ fn cli_watch_exits_cleanly_on_sigterm() {
         thread::sleep(Duration::from_millis(25));
     };
 
-    assert!(status.success(), "watch should exit 0 on SIGTERM, got {:?}", status.code());
+    assert!(
+        status.success(),
+        "watch should exit 0 on SIGTERM, got {:?}",
+        status.code()
+    );
 }

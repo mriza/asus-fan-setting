@@ -78,7 +78,11 @@ fn create_fake_hwmon_tree(
     for idx in 1..=fan_count {
         let ch = format!("pwm{idx}");
         let curve = sample_curve_for(&ch);
-        fs::write(curve_dir.join(format!("{ch}_enable")), format!("{initial_enable}\n")).unwrap();
+        fs::write(
+            curve_dir.join(format!("{ch}_enable")),
+            format!("{initial_enable}\n"),
+        )
+        .unwrap();
         for (p_idx, &(t, p)) in (1..=8).zip(curve.iter()) {
             fs::write(
                 curve_dir.join(format!("{ch}_auto_point{p_idx}_temp")),
@@ -98,7 +102,11 @@ fn create_fake_hwmon_tree(
             3 => "mid_fan",
             n => panic!("unexpected fan index {n}"),
         };
-        fs::write(rpm_dir.join(format!("fan{idx}_label")), format!("{label}\n")).unwrap();
+        fs::write(
+            rpm_dir.join(format!("fan{idx}_label")),
+            format!("{label}\n"),
+        )
+        .unwrap();
         fs::write(
             rpm_dir.join(format!("fan{idx}_input")),
             format!("{}\n", 1800 + (idx as i32) * 300),
@@ -200,10 +208,7 @@ fn full_lifecycle_for_1_2_and_3_fan_layouts() {
         let sync_uninit: ActionPayload = controller.sync().unwrap();
         assert!(sync_uninit.ok);
         assert_eq!(sync_uninit.action, "sync");
-        assert_eq!(
-            sync_uninit.status.as_deref(),
-            Some("skipped_uninitialized")
-        );
+        assert_eq!(sync_uninit.status.as_deref(), Some("skipped_uninitialized"));
 
         // 3. set_mode and reset fail with NotInitialized before setup
         assert!(matches!(
@@ -575,7 +580,9 @@ fn watcher_run_debounced_events_coalesces_burst_of_five_into_one_sync() {
         "event5".to_string(),
     ];
     let stop = Arc::new(AtomicBool::new(false));
-    let sync_count = watcher.run_debounced_events(events.into_iter(), stop).unwrap();
+    let sync_count = watcher
+        .run_debounced_events(events.into_iter(), stop)
+        .unwrap();
     assert_eq!(sync_count, 1);
     assert_eq!(discover_calls.load(Ordering::Relaxed) - before_calls, 1);
 }
@@ -675,5 +682,8 @@ fn watcher_run_terminates_dbus_child_cleanly_on_stop() {
         }
         thread::sleep(Duration::from_millis(25));
     }
-    assert!(!alive, "dbus child process {child_pid} should be terminated");
+    assert!(
+        !alive,
+        "dbus child process {child_pid} should be terminated"
+    );
 }

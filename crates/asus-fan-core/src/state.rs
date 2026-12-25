@@ -101,12 +101,16 @@ fn parse_curve_value(value: &Value) -> Result<Vec<(i32, i32)>, AsusFanError> {
                 pair.len()
             )));
         }
-        let temp = pair[0].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(|| {
-            AsusFanError::InvalidCurve("Curve temperature must be an integer".into())
-        })?;
-        let pwm = pair[1].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(|| {
-            AsusFanError::InvalidCurve("Curve PWM must be an integer".into())
-        })?;
+        let temp = pair[0]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| {
+                AsusFanError::InvalidCurve("Curve temperature must be an integer".into())
+            })?;
+        let pwm = pair[1]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| AsusFanError::InvalidCurve("Curve PWM must be an integer".into()))?;
         points.push((temp, pwm));
     }
     validate_curve(&points)
@@ -132,7 +136,10 @@ fn atomic_write_json(path: &Path, payload: &Value) -> Result<(), AsusFanError> {
 
 fn read_json_object(path: &Path) -> Result<Map<String, Value>, AsusFanError> {
     let raw = fs::read_to_string(path).map_err(|exc| {
-        AsusFanError::StateError(format!("Failed to read state file {}: {exc}", path.display()))
+        AsusFanError::StateError(format!(
+            "Failed to read state file {}: {exc}",
+            path.display()
+        ))
     })?;
     let parsed: Value = serde_json::from_str(&raw).map_err(|exc| {
         AsusFanError::StateError(format!("Invalid JSON in {}: {exc}", path.display()))
@@ -353,7 +360,9 @@ impl StateStore {
                 .get(name)
                 .and_then(|v| v.as_object())
                 .ok_or_else(|| {
-                    AsusFanError::InvalidCurve(format!("Profile '{name}' missing from profiles.json"))
+                    AsusFanError::InvalidCurve(format!(
+                        "Profile '{name}' missing from profiles.json"
+                    ))
                 })?;
             let ch_keys = extract_channel_keys(profile_map.keys())?;
             if let Some(ref expected) = expected_channels {
@@ -412,12 +421,9 @@ impl StateStore {
     /// Load and validate `config.json`.
     pub fn load_config(&self) -> Result<ConfigState, AsusFanError> {
         let data = read_json_object(&self.config_file())?;
-        let mode = data
-            .get("mode")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                AsusFanError::InvalidMode("Invalid mode in config.json: missing".into())
-            })?;
+        let mode = data.get("mode").and_then(|v| v.as_str()).ok_or_else(|| {
+            AsusFanError::InvalidMode("Invalid mode in config.json: missing".into())
+        })?;
         if !USER_MODES.contains(&mode) {
             return Err(AsusFanError::InvalidMode(format!(
                 "Invalid mode in config.json: {mode:?}"

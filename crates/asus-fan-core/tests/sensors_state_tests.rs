@@ -173,7 +173,10 @@ fn state_atomic_roundtrip_and_clear_preserves_factory() {
     }
     let saved_profiles = store.save_profiles(&profiles).unwrap();
     assert_eq!(saved_profiles.channels, vec!["pwm1", "pwm2"]);
-    assert_eq!(saved_profiles.profiles["quiet"]["pwm1"], profiles["quiet"]["pwm1"]);
+    assert_eq!(
+        saved_profiles.profiles["quiet"]["pwm1"],
+        profiles["quiet"]["pwm1"]
+    );
 
     let saved_cfg = store.save_config("auto").unwrap();
     assert_eq!(saved_cfg.mode, "auto");
@@ -196,7 +199,10 @@ fn state_atomic_roundtrip_and_clear_preserves_factory() {
     assert!(!store.is_initialized());
     assert!(!tmp.path().join("state/config.json").exists());
     assert!(!tmp.path().join("state/profiles.json").exists());
-    assert_eq!(store.load_factory_default().unwrap().channels, vec!["pwm1", "pwm2"]);
+    assert_eq!(
+        store.load_factory_default().unwrap().channels,
+        vec!["pwm1", "pwm2"]
+    );
 }
 
 #[test]

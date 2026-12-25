@@ -186,7 +186,10 @@ fn split_command_tokens(raw: &str) -> Vec<String> {
 }
 
 /// Build the `sudo -n` command vector with an explicit `ASUS_FAN_CTL_CMD` override value.
-pub fn build_privileged_cmd_with_override(args: &[&str], override_cmd: Option<&str>) -> Vec<String> {
+pub fn build_privileged_cmd_with_override(
+    args: &[&str],
+    override_cmd: Option<&str>,
+) -> Vec<String> {
     let base_cmd = override_cmd
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -368,35 +371,31 @@ impl FanSwitcherApp {
             })
             .ok();
 
-        cx.spawn(async move |weak, cx| {
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(CHANNEL_CHECK_INTERVAL).await;
+            let mut latest = None;
+            let mut disconnected = false;
             loop {
-                cx.background_executor()
-                    .timer(CHANNEL_CHECK_INTERVAL)
-                    .await;
-                let mut latest = None;
-                let mut disconnected = false;
-                loop {
-                    match rx.try_recv() {
-                        Ok(payload) => latest = Some(payload),
-                        Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
-                        }
-                    }
-                }
-                if let Some(payload) = latest {
-                    let updated = weak.update(cx, |this, cx| {
-                        this.apply_telemetry(payload);
-                        cx.notify();
-                    });
-                    if updated.is_err() {
+                match rx.try_recv() {
+                    Ok(payload) => latest = Some(payload),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
                         break;
                     }
                 }
-                if disconnected {
+            }
+            if let Some(payload) = latest {
+                let updated = weak.update(cx, |this, cx| {
+                    this.apply_telemetry(payload);
+                    cx.notify();
+                });
+                if updated.is_err() {
                     break;
                 }
+            }
+            if disconnected {
+                break;
             }
         })
         .detach();
