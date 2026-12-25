@@ -3,8 +3,10 @@ use std::fs;
 
 use asus_fan_core::curves::{
     base_curve_for_channel, generate_custom_profiles, interpolate_pwm, min_allowed_pct_for_pwm,
-    pct_to_pwm, pwm_to_pct, validate_curve, validate_curve_above_factory, ALL_CUSTOM_PROFILE_NAMES,
-    BUILTIN_CUSTOM_PROFILES, EDITABLE_PROFILE_NAMES, PROFILE_NAMES,
+    parse_and_validate_profile_import, pct_to_pwm, pwm_to_pct, serialize_profile_export,
+    validate_curve, validate_curve_above_factory, ChannelCurves, ExportedProfile,
+    ALL_CUSTOM_PROFILE_NAMES, BUILTIN_CUSTOM_PROFILES, EDITABLE_PROFILE_NAMES, EXPORT_FORMAT_ID,
+    EXPORT_FORMAT_VERSION, MAX_IMPORT_FILE_BYTES, PROFILE_NAMES,
 };
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::power_mode::{
@@ -789,4 +791,201 @@ fn resolve_target_profile_supports_user1_and_user2() {
         assert_eq!(resolve_target_profile("user1", sys_mode).unwrap(), "user1");
         assert_eq!(resolve_target_profile("user2", sys_mode).unwrap(), "user2");
     }
+}
+
+fn sample_factory_curves(fan_count: usize) -> (Vec<String>, ChannelCurves) {
+    let base_fac = vec![
+        (20, 28),
+        (48, 40),
+        (51, 48),
+        (54, 58),
+        (57, 71),
+        (61, 102),
+        (65, 119),
+        (98, 135),
+    ];
+    let mut channels = Vec::with_capacity(fan_count);
+    let mut factory = BTreeMap::new();
+    for idx in 1..=fan_count {
+        let ch = format!("pwm{idx}");
+        channels.push(ch.clone());
+        factory.insert(ch, base_fac.clone());
+    }
+    (channels, factory)
+}
+
+#[test]
+fn export_import_round_trip_for_1_2_3_fans() {
+    assert_eq!(EXPORT_FORMAT_ID, "asus-fan-setting-profile");
+    assert_eq!(EXPORT_FORMAT_VERSION, 1);
+    assert_eq!(MAX_IMPORT_FILE_BYTES, 65_536);
+
+    for fan_count in [1usize, 2, 3] {
+        let (channels, factory) = sample_factory_curves(fan_count);
+        let generated = generate_custom_profiles(&factory).unwrap();
+        let balanced = &generated["balanced"];
+
+        let bytes = serialize_profile_export("user1", &channels, balanced).unwrap();
+        let raw_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(raw_json["format"], EXPORT_FORMAT_ID);
+        assert_eq!(raw_json["version"], 1);
+        assert_eq!(raw_json["name"], "user1");
+
+        let imported = parse_and_validate_profile_import(&bytes, &channels, &factory).unwrap();
+        assert_eq!(
+            imported,
+            ExportedProfile {
+                format: EXPORT_FORMAT_ID.to_string(),
+                version: EXPORT_FORMAT_VERSION,
+                name: "user1".to_string(),
+                channels: channels.clone(),
+                curves: balanced.clone(),
+            }
+        );
+    }
+
+    // Reordered `profile.channels` in JSON is normalized to `expected_channels` order.
+    let (channels, factory) = sample_factory_curves(2);
+    let generated = generate_custom_profiles(&factory).unwrap();
+    let balanced = &generated["balanced"];
+    let reversed_profile = ExportedProfile {
+        format: EXPORT_FORMAT_ID.to_string(),
+        version: EXPORT_FORMAT_VERSION,
+        name: "user2".to_string(),
+        channels: vec!["pwm2".to_string(), "pwm1".to_string()],
+        curves: balanced.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&reversed_profile).unwrap();
+    let imported = parse_and_validate_profile_import(&bytes, &channels, &factory).unwrap();
+    assert_eq!(imported.channels, vec!["pwm1", "pwm2"]);
+    assert_eq!(imported.curves, *balanced);
+}
+
+#[test]
+fn import_rejects_oversized_wrong_format_version_channels_and_invalid_curves() {
+    let (channels, factory) = sample_factory_curves(2);
+    let generated = generate_custom_profiles(&factory).unwrap();
+    let valid_curves = generated["balanced"].clone();
+
+    let valid_profile = ExportedProfile {
+        format: EXPORT_FORMAT_ID.to_string(),
+        version: EXPORT_FORMAT_VERSION,
+        name: "user1".to_string(),
+        channels: channels.clone(),
+        curves: valid_curves.clone(),
+    };
+
+    // Oversized payload (> MAX_IMPORT_FILE_BYTES)
+    let oversized = vec![b' '; MAX_IMPORT_FILE_BYTES + 1];
+    assert!(matches!(
+        parse_and_validate_profile_import(&oversized, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Invalid JSON bytes
+    assert!(matches!(
+        parse_and_validate_profile_import(b"{not valid json", &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Wrong format string
+    let mut wrong_format = valid_profile.clone();
+    wrong_format.format = "other-app-profile".to_string();
+    let bytes = serde_json::to_vec(&wrong_format).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Wrong version
+    let mut wrong_version = valid_profile.clone();
+    wrong_version.version = 2;
+    let bytes = serde_json::to_vec(&wrong_version).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Missing channel (only pwm1 when expecting pwm1, pwm2)
+    let mut missing_channel = valid_profile.clone();
+    missing_channel.channels = vec!["pwm1".to_string()];
+    missing_channel.curves.remove("pwm2");
+    let bytes = serde_json::to_vec(&missing_channel).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Extra channel (pwm3 when expecting pwm1, pwm2)
+    let mut extra_channel = valid_profile.clone();
+    extra_channel.channels.push("pwm3".to_string());
+    extra_channel
+        .curves
+        .insert("pwm3".to_string(), valid_curves["pwm1"].clone());
+    let bytes = serde_json::to_vec(&extra_channel).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // profile.channels mismatching profile.curves.keys()
+    let mut mismatched_keys = valid_profile.clone();
+    mismatched_keys.channels = vec!["pwm1".to_string()];
+    let bytes = serde_json::to_vec(&mismatched_keys).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Duplicate channel in profile.channels
+    let mut dup_channels = valid_profile.clone();
+    dup_channels.channels = vec!["pwm1".to_string(), "pwm1".to_string()];
+    let bytes = serde_json::to_vec(&dup_channels).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Non-monotonic temperature
+    let mut non_mono_temp = valid_profile.clone();
+    non_mono_temp.curves.get_mut("pwm1").unwrap()[3].0 = non_mono_temp.curves["pwm1"][2].0 - 1;
+    let bytes = serde_json::to_vec(&non_mono_temp).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Non-monotonic PWM
+    let mut non_mono_pwm = valid_profile.clone();
+    non_mono_pwm.curves.get_mut("pwm2").unwrap()[3].1 = non_mono_pwm.curves["pwm2"][2].1 - 1;
+    let bytes = serde_json::to_vec(&non_mono_pwm).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Single point 1 PWM below interpolated factory floor
+    let mut below_factory = valid_profile;
+    let pt_temp = below_factory.curves["pwm1"][0].0;
+    let floor = interpolate_pwm(&factory["pwm1"], pt_temp).unwrap();
+    below_factory.curves.get_mut("pwm1").unwrap()[0].1 = floor - 1;
+    let bytes = serde_json::to_vec(&below_factory).unwrap();
+    assert!(matches!(
+        parse_and_validate_profile_import(&bytes, &channels, &factory),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+
+    // Export validation errors
+    assert!(matches!(
+        serialize_profile_export("user1", &[], &valid_curves),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
+    assert!(matches!(
+        serialize_profile_export(
+            "user1",
+            &["pwm1".to_string(), "pwm3".to_string()],
+            &valid_curves
+        ),
+        Err(AsusFanError::InvalidCurve(_))
+    ));
 }

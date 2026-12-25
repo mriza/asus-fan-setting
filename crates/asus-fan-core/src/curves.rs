@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::AsusFanError;
-use crate::hwmon::POINT_COUNT;
+use crate::hwmon::{sort_channel_names, POINT_COUNT};
 
 pub const PROFILE_NAMES: [&str; 6] = [
     "factory",
@@ -17,6 +19,19 @@ pub const BUILTIN_CUSTOM_PROFILES: [&str; 3] = ["quiet", "balanced", "performanc
 pub const EDITABLE_PROFILE_NAMES: [&str; 2] = ["user1", "user2"];
 pub const ALL_CUSTOM_PROFILE_NAMES: [&str; 5] =
     ["quiet", "balanced", "performance", "user1", "user2"];
+
+pub const EXPORT_FORMAT_ID: &str = "asus-fan-setting-profile";
+pub const EXPORT_FORMAT_VERSION: u32 = 1;
+pub const MAX_IMPORT_FILE_BYTES: usize = 65_536;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedProfile {
+    pub format: String,
+    pub version: u32,
+    pub name: String,
+    pub channels: Vec<String>,
+    pub curves: ChannelCurves,
+}
 
 pub type ChannelCurves = BTreeMap<String, Vec<(i32, i32)>>;
 pub type ProfileCurves = BTreeMap<String, ChannelCurves>;
@@ -366,4 +381,110 @@ pub fn generate_custom_profiles(
         ("user1".to_string(), user1),
         ("user2".to_string(), user2),
     ]))
+}
+
+fn normalize_unique_channels(channels: &[String]) -> Result<Vec<String>, AsusFanError> {
+    if channels.is_empty() {
+        return Err(AsusFanError::InvalidCurve(
+            "No fan channels provided".to_string(),
+        ));
+    }
+    let sorted = sort_channel_names(channels)?;
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(AsusFanError::InvalidCurve(format!(
+            "Duplicate fan channel in {channels:?}"
+        )));
+    }
+    Ok(sorted)
+}
+
+/// Validate curves for `channels` and serialize an [`ExportedProfile`] as pretty JSON.
+pub fn serialize_profile_export(
+    name: &str,
+    channels: &[String],
+    curves: &ChannelCurves,
+) -> Result<Vec<u8>, AsusFanError> {
+    let sorted_channels = normalize_unique_channels(channels)?;
+    let mut validated_curves = ChannelCurves::new();
+    for ch in &sorted_channels {
+        let points = curves.get(ch).ok_or_else(|| {
+            AsusFanError::InvalidCurve(format!("Missing curve for channel {ch:?}"))
+        })?;
+        validated_curves.insert(ch.clone(), validate_curve(points)?);
+    }
+
+    let payload = ExportedProfile {
+        format: EXPORT_FORMAT_ID.to_string(),
+        version: EXPORT_FORMAT_VERSION,
+        name: name.to_string(),
+        channels: sorted_channels,
+        curves: validated_curves,
+    };
+
+    serde_json::to_vec_pretty(&payload).map_err(|err| {
+        AsusFanError::InvalidCurve(format!("Failed to serialize profile JSON: {err}"))
+    })
+}
+
+/// Parse and validate an imported profile JSON payload against `expected_channels`
+/// and the `factory_curves` safety floor.
+pub fn parse_and_validate_profile_import(
+    bytes: &[u8],
+    expected_channels: &[String],
+    factory_curves: &ChannelCurves,
+) -> Result<ExportedProfile, AsusFanError> {
+    if bytes.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(AsusFanError::InvalidCurve(format!(
+            "Imported profile exceeds maximum size of {MAX_IMPORT_FILE_BYTES} bytes"
+        )));
+    }
+
+    let profile: ExportedProfile = serde_json::from_slice(bytes)
+        .map_err(|err| AsusFanError::InvalidCurve(format!("Invalid profile JSON: {err}")))?;
+
+    if profile.format != EXPORT_FORMAT_ID {
+        return Err(AsusFanError::InvalidCurve(format!(
+            "Unsupported profile format {:?} (expected {:?})",
+            profile.format, EXPORT_FORMAT_ID
+        )));
+    }
+    if profile.version != EXPORT_FORMAT_VERSION {
+        return Err(AsusFanError::InvalidCurve(format!(
+            "Unsupported profile version {} (expected {EXPORT_FORMAT_VERSION})",
+            profile.version
+        )));
+    }
+
+    let sorted_expected = normalize_unique_channels(expected_channels)?;
+    let sorted_profile_channels = normalize_unique_channels(&profile.channels)?;
+    if sorted_profile_channels != sorted_expected {
+        return Err(AsusFanError::InvalidCurve(format!(
+            "Channel mismatch: profile lists {sorted_profile_channels:?}, expected {sorted_expected:?}"
+        )));
+    }
+
+    let curve_keys: Vec<String> = profile.curves.keys().cloned().collect();
+    let sorted_curve_keys = sort_channel_names(&curve_keys)?;
+    if sorted_curve_keys != sorted_expected {
+        return Err(AsusFanError::InvalidCurve(format!(
+            "Channel mismatch: curves contain {sorted_curve_keys:?}, expected {sorted_expected:?}"
+        )));
+    }
+
+    let mut validated_curves = ChannelCurves::new();
+    for ch in expected_channels {
+        let factory_curve = factory_curves.get(ch).ok_or_else(|| {
+            AsusFanError::InvalidCurve(format!("Missing factory curve for channel {ch:?}"))
+        })?;
+        let validated = validate_curve_above_factory(&profile.curves[ch], factory_curve)?;
+        validated_curves.insert(ch.clone(), validated);
+    }
+
+    Ok(ExportedProfile {
+        format: profile.format,
+        version: profile.version,
+        name: profile.name,
+        channels: expected_channels.to_vec(),
+        curves: validated_curves,
+    })
 }
