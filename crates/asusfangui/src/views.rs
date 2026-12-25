@@ -3,8 +3,8 @@
 use asus_fan_core::power_mode::display_power_mode_label;
 use asus_fan_core::APP_VERSION;
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, rgba, Context, FontWeight, ImageSource, MouseButton,
-    Window,
+    actions, deferred, div, img, prelude::*, px, rgb, rgba, Context, FontWeight, ImageSource,
+    MouseButton, Window,
 };
 
 use crate::app::{build_curve_preview_rows, format_gpu_temp, FanSwitcherApp, MODE_OPTIONS};
@@ -110,9 +110,7 @@ fn button_danger(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::
 
 impl FanSwitcherApp {
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let initialized = self.status.initialized;
         div()
-            .relative()
             .flex()
             .items_center()
             .justify_between()
@@ -156,75 +154,79 @@ impl FanSwitcherApp {
                     .text_color(rgb(TEXT_SECONDARY))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_tools_menu(cx)))
                     .child("Tools ▾"),
             )
-            .when(self.tools_menu_open, |el| {
-                el.child(
-                    div()
-                        .id("tools-dropdown")
-                        .absolute()
-                        .right_0()
-                        .top(px(34.0))
-                        .w(px(210.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .bg(rgb(BG_MENU))
-                        .shadow_lg()
-                        .py_1()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .id("menu-refresh")
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(BG_HOVER)))
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh_status(cx)))
-                                .child("Refresh Status"),
-                        )
-                        .child(
-                            div()
-                                .id("menu-check-updates")
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(BG_HOVER)))
-                                .on_click(cx.listener(|this, _, _, cx| this.open_update_check(cx)))
-                                .child("Check for Updates…"),
-                        )
-                        .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
-                        .child({
-                            let mut item = div()
-                                .id("menu-reset-factory")
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(if initialized {
-                                    TEXT_ERROR
-                                } else {
-                                    TEXT_MUTED
-                                }))
-                                .child("Reset to Factory Default");
-                            if initialized && !self.busy {
-                                item = item
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(BG_HOVER)))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_reset_confirm(cx)),
-                                    );
-                            } else {
-                                item = item.opacity(0.5);
-                            }
-                            item
-                        }),
-                )
+    }
+
+    fn render_tools_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let initialized = self.status.initialized;
+        div()
+            .id("tools-dropdown")
+            .absolute()
+            .right(px(16.0))
+            .top(px(50.0))
+            .w(px(210.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_MENU))
+            .shadow_lg()
+            .py_1()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id("menu-refresh")
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_status(cx)))
+                    .child("Refresh Status"),
+            )
+            .child(
+                div()
+                    .id("menu-check-updates")
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_update_check(cx)))
+                    .child("Check for Updates…"),
+            )
+            .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
+            .child({
+                let mut item = div()
+                    .id("menu-reset-factory")
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(if initialized {
+                        TEXT_ERROR
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child("Reset to Factory Default");
+                if initialized && !self.busy {
+                    item = item
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_reset_confirm(cx)));
+                } else {
+                    item = item.opacity(0.5);
+                }
+                item
             })
     }
 
@@ -761,29 +763,38 @@ impl Render for FanSwitcherApp {
             .p_4()
             .gap_3()
             .child(self.render_top_bar(cx))
-            .child(self.render_telemetry_card())
-            .when(!initialized, |el| el.child(self.render_uninitialized_body(cx)))
-            .when(initialized, |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Choose a fan profile and click Apply:"),
-                )
-                .child(self.render_mode_radios(cx))
-                .child(self.render_curve_table())
-            })
-            .when_some(self.feedback.as_ref(), |el, (is_err, msg)| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(if *is_err { TEXT_ERROR } else { TEXT_SUCCESS }))
-                        .child(msg.clone()),
-                )
-            })
             .child(
                 div()
-                    .mt_auto()
+                    .id("main-scroll-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.render_telemetry_card())
+                    .when(!initialized, |el| el.child(self.render_uninitialized_body(cx)))
+                    .when(initialized, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Choose a fan profile and click Apply:"),
+                        )
+                        .child(self.render_mode_radios(cx))
+                        .child(self.render_curve_table())
+                    })
+                    .when_some(self.feedback.as_ref(), |el, (is_err, msg)| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if *is_err { TEXT_ERROR } else { TEXT_SUCCESS }))
+                                .child(msg.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
                     .flex()
                     .justify_end()
                     .gap_2()
@@ -801,6 +812,9 @@ impl Render for FanSwitcherApp {
                         ),
                     ),
             )
+            .when(self.tools_menu_open, |el| {
+                el.child(deferred(self.render_tools_dropdown(cx)))
+            })
             .when(self.confirm_reset_open, |el| el.child(self.render_reset_modal(cx)))
             .when(self.update_modal.is_visible(), |el| {
                 el.child(self.render_update_modal(cx))

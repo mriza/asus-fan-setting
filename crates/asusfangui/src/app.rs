@@ -24,7 +24,7 @@ use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
 pub const WINDOW_TITLE: &str = "ASUS Fan Curve Switcher";
 pub const WINDOW_WIDTH_PX: f32 = 500.0;
 pub const WINDOW_MIN_HEIGHT_PX: f32 = 340.0;
-pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 580.0;
+pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 760.0;
 pub const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);

@@ -5,7 +5,8 @@ use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
 use asusfangui::app::{
     build_curve_preview_rows, build_privileged_cmd, build_privileged_cmd_with_override,
-    channel_header, format_gpu_temp, mode_label, MODE_OPTIONS,
+    channel_header, format_gpu_temp, mode_label, MODE_OPTIONS, WINDOW_INITIAL_HEIGHT_PX,
+    WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
 };
 use asusfangui::update_modal::{
     truncate_release_notes, UpdateAction, UpdateEvent, UpdateModalState,
@@ -241,6 +242,13 @@ fn update_modal_state_never_starts_update_before_confirm() {
     let truncated = truncate_release_notes(&long_notes, 100);
     assert!(truncated.len() <= 104);
     assert!(truncated.ends_with('…'));
+}
+
+#[test]
+fn window_dimensions_fit_initialized_view() {
+    assert_eq!(WINDOW_WIDTH_PX, 500.0);
+    assert!(WINDOW_INITIAL_HEIGHT_PX >= 720.0);
+    assert!(WINDOW_INITIAL_HEIGHT_PX >= WINDOW_MIN_HEIGHT_PX);
 }
 
 #[test]
