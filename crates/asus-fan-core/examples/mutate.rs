@@ -17,7 +17,7 @@ resolver = "2"
 members = ["crates/asus-fan-core"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 "#;
@@ -288,6 +288,7 @@ const CORE_ADAPTER_FILES: &[&str] = &[
 
 const GUI_WAIVER_FILES: &[&str] = &[
     "crates/asusfangui/src/app.rs",
+    "crates/asusfangui/src/autostart.rs",
     "crates/asusfangui/src/curve_canvas.rs",
     "crates/asusfangui/src/curve_editor.rs",
     "crates/asusfangui/src/lib.rs",
@@ -296,6 +297,8 @@ const GUI_WAIVER_FILES: &[&str] = &[
     "crates/asusfangui/src/main.rs",
     "crates/asusfangui/src/settings_store.rs",
     "crates/asusfangui/src/settings_view.rs",
+    "crates/asusfangui/src/tray.rs",
+    "crates/asusfangui/src/tray_model.rs",
     "crates/asusfangui/src/update_modal.rs",
     "crates/asusfangui/src/views.rs",
     "desktop/asusfangui.desktop.in",
