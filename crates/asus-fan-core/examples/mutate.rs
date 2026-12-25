@@ -537,7 +537,7 @@ fn write_ledger(root: &Path, ledger_path: &Path) -> io::Result<()> {
         sha256_files(root, CORE_ADAPTER_FILES)?
     ));
     lines.push(format!(
-        "gui-layout-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test -p asusfangui\t-\tGPUI widget layout, settings/curve editor, logs viewer, update modal, and desktop entry template verified by state tests; no core curve/state logic",
+        "gui-layout-waiver\twaived\twaived\twaived\t{}\t{}\tcargo test -p asusfangui\t-\tGPUI widget layout, settings/curve editor, logs viewer, update modal, D-Bus system tray backend (tray.rs, tray_model.rs), XDG autostart helper (autostart.rs), and desktop entry template verified by unit/state tests; no core curve/state logic",
         GUI_WAIVER_FILES.join(","),
         sha256_files(root, GUI_WAIVER_FILES)?
     ));

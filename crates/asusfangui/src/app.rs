@@ -701,6 +701,7 @@ impl FanSwitcherApp {
                     if this.is_hidden_without_tray() {
                         this.open_main_window(cx);
                     }
+                    cx.notify();
                     return;
                 }
                 if this
@@ -751,9 +752,11 @@ impl FanSwitcherApp {
                 {
                     self.watcher_lost_deadline = Some(Instant::now() + WATCHER_LOST_GRACE);
                 }
+                cx.notify();
             }
             TrayCommand::WatcherAvailable => {
                 self.watcher_lost_deadline = None;
+                cx.notify();
             }
             TrayCommand::Quit => self.quit_app(cx),
         }

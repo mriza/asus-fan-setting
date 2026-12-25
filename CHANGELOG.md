@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **KDE & GNOME System Tray indicator (`StatusNotifierItem` + `DBusMenu`):**
   - Added in-process D-Bus system tray backend (`crates/asusfangui/src/tray.rs`) and pure state/tooltip/menu/ARGB32 icon helpers (`crates/asusfangui/src/tray_model.rs`) running on a dedicated `"asusfan-tray"` thread.
   - Promoted already-cached `zbus 5` (`async-io`), `futures-lite 2`, and `png 0.18` in `crates/asusfangui/Cargo.toml` with zero new transitive crates in `Cargo.lock` and zero new native C libraries.
-  - Added live tooltip and DBusMenu quick mode switching, Settings, Logs, Show/Hide Window, and Quit actions, plus `NameOwnerChanged` watcher tracking and a 10-second watcher-lost grace reopen so the app never strands an invisible orphan process.
+  - Added live tooltip and DBusMenu quick mode switching, Settings, Logs, Open Switcher (with left-click toggling Show/Hide), and Quit actions, plus `NameOwnerChanged` watcher tracking and a 10-second watcher-lost grace reopen so the app never strands an invisible orphan process.
 - **Single-instance ownership & `--minimized` startup:**
   - Owned `io.github.mriza.AsusFanSwitcher` on the session bus; launching a second `asusfangui` instance activates the existing window and exits `0`.
   - Added `--minimized` flag with a 5-second startup wait for `StatusNotifierWatcher` (showing the main window automatically if no tray host is available).
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **3-button Check for Updates modal:**
-  - Opening the modal immediately checks GitHub Releases (`Checking`), showing **`[Check Update]`** (disabled) and **`[Cancel]`** (enabled), guarded by a `update_check_gen` counter so stale responses after canceling cannot overwrite newer state.
+  - Opening the modal immediately checks GitHub Releases (`Checking`), showing **`[Check Update]`** (disabled) and **`[Cancel]`** (enabled), guarded by an `update_check_gen` counter so stale responses after canceling cannot overwrite newer state.
   - When an update is `Available`, displays **`[Check Update]`**, **`[Update Now]`**, and **`[Close]`** (all enabled), allowing re-checks directly from `Available`.
   - `UpToDate`, `Ahead`, and `Error` show **`[Check Update]`** and **`[Close]`** without `[Update Now]`; `Updating` shows a non-dismissible progress card.
 - Extended `100x` verification (`mutate.rs` bumps temp workspace to `0.6.0` and adds `autostart.rs`, `tray.rs`, and `tray_model.rs` to `GUI_WAIVER_FILES`; 13 mutations, `survived=0`).
