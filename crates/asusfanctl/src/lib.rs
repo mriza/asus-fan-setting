@@ -15,7 +15,9 @@ use asus_fan_core::curves::EDITABLE_PROFILE_NAMES;
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::event_log::{LogEntry, LogLevel};
 use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
-use asus_fan_core::updater::{check_latest_release, run_self_update_via_installer};
+use asus_fan_core::updater::{
+    check_latest_release, run_self_update_via_installer, SelfUpdateResult,
+};
 use asus_fan_core::watcher::FanWatcher;
 use asus_fan_core::APP_VERSION;
 use clap::error::ErrorKind as ClapErrorKind;
@@ -180,6 +182,8 @@ enum Commands {
         #[arg(long, default_value_t = 200)]
         limit: usize,
     },
+    /// Clear the backend event log file.
+    ClearLogs,
     /// Re-detect hwmon and reapply the saved mode.
     Sync {
         /// Origin label recorded in the event log: cli, boot, wake, or watch.
@@ -214,6 +218,22 @@ struct WatchStopPayload<'a> {
 struct LogsPayload {
     ok: bool,
     entries: Vec<LogEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct ClearLogsPayload<'a> {
+    ok: bool,
+    action: &'a str,
+    status: &'a str,
+    dry_run: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct DryRunSelfUpdatePayload<'a> {
+    ok: bool,
+    action: &'a str,
+    status: &'a str,
+    dry_run: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -312,12 +332,16 @@ fn emit_error_json(kind: &str, message: String, code: i32) -> i32 {
     code
 }
 
-fn print_json<T: Serialize>(value: &T) -> Result<(), AsusFanError> {
+fn write_json<T: Serialize, W: Write>(writer: &mut W, value: &T) -> Result<(), AsusFanError> {
     let serialized = serde_json::to_string(value)
         .map_err(|err| AsusFanError::StateError(format!("Failed to serialize JSON: {err}")))?;
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{serialized}")?;
+    writeln!(writer, "{serialized}")?;
     Ok(())
+}
+
+fn print_json<T: Serialize>(value: &T) -> Result<(), AsusFanError> {
+    let mut stdout = io::stdout().lock();
+    write_json(&mut stdout, value)
 }
 
 fn resolve_state_dir(cli_state_dir: Option<PathBuf>) -> PathBuf {
@@ -391,6 +415,21 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
             print_json(&LogsPayload { ok: true, entries })?;
             Ok(())
         }
+        Commands::ClearLogs => {
+            let status = if dry_run {
+                "dry_run"
+            } else {
+                controller.event_log().clear()?;
+                "cleared"
+            };
+            print_json(&ClearLogsPayload {
+                ok: true,
+                action: "clear-logs",
+                status,
+                dry_run,
+            })?;
+            Ok(())
+        }
         Commands::Sync { source } => {
             if !VALID_SYNC_SOURCES.contains(&source.as_str()) {
                 return Err(CliError::InvalidArguments(format!(
@@ -431,45 +470,77 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
             Ok(())
         }
         Commands::SelfUpdate => {
-            if euid != 0 {
-                return Err(AsusFanError::PrivilegeError(
-                    "self-update requires root privileges via sudo".to_string(),
-                )
-                .into());
+            execute_self_update(
+                &controller,
+                euid,
+                sudo_user,
+                dry_run,
+                io::stdout().lock(),
+                run_self_update_via_installer,
+            )?;
+            Ok(())
+        }
+    }
+}
+
+fn execute_self_update<W, F>(
+    controller: &FanController,
+    euid: u32,
+    sudo_user: Option<&str>,
+    dry_run: bool,
+    mut writer: W,
+    installer: F,
+) -> Result<(), AsusFanError>
+where
+    W: Write,
+    F: FnOnce(&str, &str) -> Result<SelfUpdateResult, AsusFanError>,
+{
+    if euid != 0 {
+        return Err(AsusFanError::PrivilegeError(
+            "self-update requires root privileges via sudo".to_string(),
+        ));
+    }
+    let user = sudo_user
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && *u != "root")
+        .ok_or_else(|| {
+            AsusFanError::PrivilegeError(
+                "self-update requires a valid non-root SUDO_USER".to_string(),
+            )
+        })?;
+
+    if dry_run {
+        return write_json(
+            &mut writer,
+            &DryRunSelfUpdatePayload {
+                ok: true,
+                action: "self-update",
+                status: "dry_run",
+                dry_run: true,
+            },
+        );
+    }
+
+    match installer(APP_VERSION, user) {
+        Ok(res) => {
+            if res.status == "updated" {
+                controller.event_log().append(
+                    LogLevel::Info,
+                    "updater",
+                    "self-update",
+                    format!("Updated from {} to {}", res.updated_from, res.updated_to),
+                );
             }
-            let user = sudo_user
-                .map(str::trim)
-                .filter(|u| !u.is_empty() && *u != "root")
-                .ok_or_else(|| {
-                    AsusFanError::PrivilegeError(
-                        "self-update requires a valid non-root SUDO_USER".to_string(),
-                    )
-                })?;
-            match run_self_update_via_installer(APP_VERSION, user) {
-                Ok(res) => {
-                    if !dry_run && res.status == "updated" {
-                        controller.event_log().append(
-                            LogLevel::Info,
-                            "updater",
-                            "self-update",
-                            format!("Updated from {} to {}", res.updated_from, res.updated_to),
-                        );
-                    }
-                    print_json(&res)?;
-                    Ok(())
-                }
-                Err(err) => {
-                    if !dry_run {
-                        controller.event_log().append(
-                            LogLevel::Error,
-                            "updater",
-                            "self-update",
-                            err.to_string(),
-                        );
-                    }
-                    Err(err.into())
-                }
-            }
+            write_json(&mut writer, &res)
+        }
+        Err(err) => {
+            controller.event_log().append(
+                LogLevel::Error,
+                "updater",
+                "self-update",
+                err.to_string(),
+            );
+            Err(err)
         }
     }
 }
@@ -508,4 +579,49 @@ pub fn run() -> i32 {
     let euid = unsafe { libc::geteuid() } as u32;
     let sudo_user = std::env::var("SUDO_USER").ok();
     run_with(std::env::args_os(), euid, sudo_user.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn self_update_dry_run_authorized_short_circuits_without_installer_or_log() {
+        let tmp = TempDir::new().expect("tempdir");
+        let controller = FanController::new(StateStore::new(tmp.path()), true);
+        let mut out = Vec::new();
+        let mut installer_called = false;
+
+        let res = execute_self_update(
+            &controller,
+            0,
+            Some("alice"),
+            true,
+            &mut out,
+            |_ver, _user| {
+                installer_called = true;
+                panic!("dry-run must not invoke installer or touch the network");
+            },
+        );
+
+        assert!(res.is_ok(), "authorized dry-run self-update must succeed");
+        assert!(!installer_called);
+        let json: serde_json::Value =
+            serde_json::from_slice(&out).expect("dry-run self-update output must be valid JSON");
+        assert_eq!(json["ok"], serde_json::Value::Bool(true));
+        assert_eq!(
+            json["action"],
+            serde_json::Value::String("self-update".to_string())
+        );
+        assert_eq!(
+            json["status"],
+            serde_json::Value::String("dry_run".to_string())
+        );
+        assert_eq!(json["dry_run"], serde_json::Value::Bool(true));
+        assert!(
+            !tmp.path().join("events.log").exists(),
+            "dry-run self-update must not write events.log"
+        );
+    }
 }

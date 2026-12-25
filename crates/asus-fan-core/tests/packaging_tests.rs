@@ -654,12 +654,20 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
          /usr/local/bin/asusfanctl set-mode user2, \
          /usr/local/bin/asusfanctl save-profile user1, \
          /usr/local/bin/asusfanctl save-profile user2, \
+         /usr/local/bin/asusfanctl clear-logs, \
          /usr/local/bin/asusfanctl sync, \
          /usr/local/bin/asusfanctl reset, \
          /usr/local/bin/asusfanctl check-update, \
          /usr/local/bin/asusfanctl self-update"
     );
     assert_eq!(sudoers.trim(), expected_sudoers);
+    let commands_part = sudoers
+        .trim()
+        .split_once("NOPASSWD: ")
+        .expect("NOPASSWD prefix")
+        .1;
+    let command_count = commands_part.split(", ").count();
+    assert_eq!(command_count, 17);
     assert!(!sudoers.contains("--state-dir"));
     assert!(!sudoers.contains('*'));
 

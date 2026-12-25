@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use asus_fan_core::error::AsusFanError;
+use asus_fan_core::event_log::{EventLog, LogLevel};
 use asusfanctl::{enforce_sudo_privilege_boundary, run_with, sanitize_env_map};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -603,4 +604,64 @@ fn cli_set_mode_user1_and_user2_roundtrip() {
             "missing profile {profile} in status --with-curves"
         );
     }
+}
+
+#[test]
+fn clear_logs_dry_run_preserves_entries_and_real_run_empties_file() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let event_log = EventLog::new(&sysfs.state_dir);
+    event_log.append(LogLevel::Info, "cli", "setup", "seeded entry");
+    assert_eq!(event_log.read_recent(10).len(), 1);
+
+    let dry_out = run_ctl(
+        &sysfs,
+        &["--dry-run", "--state-dir", &state_arg, "clear-logs"],
+    );
+    let dry_json = parse_json_stdout(&dry_out);
+    assert_eq!(dry_json["ok"], Value::Bool(true));
+    assert_eq!(dry_json["action"], Value::String("clear-logs".to_string()));
+    assert_eq!(dry_json["status"], Value::String("dry_run".to_string()));
+    assert_eq!(dry_json["dry_run"], Value::Bool(true));
+    assert_eq!(event_log.read_recent(10).len(), 1);
+
+    let real_out = run_ctl(&sysfs, &["--state-dir", &state_arg, "clear-logs"]);
+    let real_json = parse_json_stdout(&real_out);
+    assert_eq!(real_json["ok"], Value::Bool(true));
+    assert_eq!(real_json["action"], Value::String("clear-logs".to_string()));
+    assert_eq!(real_json["status"], Value::String("cleared".to_string()));
+    assert_eq!(real_json["dry_run"], Value::Bool(false));
+
+    let log_bytes = fs::read(sysfs.state_dir.join("events.log")).expect("events.log should exist");
+    assert!(
+        log_bytes.is_empty(),
+        "events.log must be 0 bytes after clear-logs (no self-logged entry)"
+    );
+    assert!(event_log.read_recent(10).is_empty());
+}
+
+#[test]
+fn clear_logs_rejects_state_dir_under_sudo() {
+    let exit_code = run_with(
+        ["asusfanctl", "--state-dir", "/tmp/x", "clear-logs"],
+        0,
+        Some("alice"),
+    );
+    assert_eq!(exit_code, 2);
+}
+
+#[test]
+fn self_update_dry_run_enforces_privilege_and_short_circuits_without_network() {
+    assert_eq!(
+        run_with(["asusfanctl", "--dry-run", "self-update"], 1000, None),
+        2
+    );
+    assert_eq!(
+        run_with(["asusfanctl", "--dry-run", "self-update"], 0, Some("root")),
+        2
+    );
+    assert_eq!(
+        run_with(["asusfanctl", "--dry-run", "self-update"], 0, None),
+        2
+    );
 }
