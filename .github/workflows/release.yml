@@ -119,7 +119,7 @@ jobs:
           chmod 0755 "${STAGE_DIR}/asusfanctl" "${STAGE_DIR}/asusfangui" "${STAGE_DIR}/uninstall.sh"
 
           tar -C dist -czf "dist/${TARBALL}" "${STAGE_NAME}"
-          if tar -tzf "dist/${TARBALL}" | grep -q 'install\.sh'; then
+          if tar -tzf "dist/${TARBALL}" | grep -Eq '(^|/)install\.sh$'; then
             echo "ERROR: install.sh must not be packaged inside ${TARBALL}" >&2
             exit 1
           fi
