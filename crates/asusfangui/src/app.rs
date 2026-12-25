@@ -67,10 +67,7 @@ pub fn split_user_mode(user_mode: Option<&str>, current_manual: &str) -> (MainMo
         Some(mode) if MANUAL_PROFILE_OPTIONS.iter().any(|(id, _)| *id == mode) => {
             (MainModeChoice::Manual, mode.to_string())
         }
-        _ => (
-            MainModeChoice::Factory,
-            normalize_manual_profile(current_manual),
-        ),
+        _ => (MainModeChoice::Factory, normalize_manual_profile(current_manual)),
     }
 }
 
@@ -368,10 +365,7 @@ pub fn run_privileged_cmd_with_stdin(
             if err.kind() != io::ErrorKind::BrokenPipe {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "Failed to write stdin for {}: {err}",
-                    cmd_vec.join(" ")
-                ));
+                return Err(format!("Failed to write stdin for {}: {err}", cmd_vec.join(" ")));
             }
         }
     }

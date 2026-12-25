@@ -137,9 +137,7 @@ impl CurveEditorDraft {
             ));
         }
         if !(MIN_PCT..=MAX_PCT).contains(&pct) {
-            return Some(format!(
-                "Speed {pct}% is out of range ({MIN_PCT}..={MAX_PCT})"
-            ));
+            return Some(format!("Speed {pct}% is out of range ({MIN_PCT}..={MAX_PCT})"));
         }
         if idx > 0 {
             let (prev_t, prev_p) = pts[idx - 1];
@@ -162,9 +160,7 @@ impl CurveEditorDraft {
         };
         if pwm < floor_pwm {
             let floor_pct = min_allowed_pct_for_pwm(floor_pwm);
-            return Some(format!(
-                "Below Factory Default floor ({floor_pct}% at {temp_c}°C)"
-            ));
+            return Some(format!("Below Factory Default floor ({floor_pct}% at {temp_c}°C)"));
         }
 
         None
