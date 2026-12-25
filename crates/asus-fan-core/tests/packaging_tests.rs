@@ -576,6 +576,12 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
         fs::read(test_root.join("opt/asus-fan-ctl/bin/asusfanctl")).unwrap(),
         b"NEW_CTL_031"
     );
+    let installed_uninstall = test_root.join("opt/asus-fan-ctl/uninstall.sh");
+    assert!(installed_uninstall.is_file(), "uninstall.sh must be installed in /opt/asus-fan-ctl/");
+    assert_eq!(
+        fs::metadata(&installed_uninstall).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
     assert_eq!(
         fs::read(user_home_in_root.join(".local/bin/asusfangui")).unwrap(),
         b"NEW_GUI_031"
@@ -763,14 +769,26 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
 
     let user_home_in_root = test_root.join(home.trim_start_matches('/'));
     fs::create_dir_all(test_root.join("opt/asus-fan-ctl/bin")).unwrap();
-    fs::create_dir_all(test_root.join("var/lib/asus-fan-ctl")).unwrap();
-    fs::create_dir_all(test_root.join("etc/systemd/system")).unwrap();
+    fs::create_dir_all(test_root.join("opt/asus-fan-ctl/asus_fan")).unwrap();
+    fs::create_dir_all(test_root.join("var/lib/asus-fan-ctl/legacy-v1-backup")).unwrap();
+    fs::create_dir_all(test_root.join("etc/systemd/system/multi-user.target.wants")).unwrap();
     fs::create_dir_all(test_root.join("etc/sudoers.d")).unwrap();
     fs::create_dir_all(test_root.join("usr/local/bin")).unwrap();
+    fs::create_dir_all(test_root.join("usr/share/applications")).unwrap();
+    fs::create_dir_all(test_root.join("usr/local/share/applications")).unwrap();
     fs::create_dir_all(user_home_in_root.join(".local/bin")).unwrap();
     fs::create_dir_all(user_home_in_root.join(".local/share/icons/hicolor/128x128/apps")).unwrap();
     fs::create_dir_all(user_home_in_root.join(".local/share/applications")).unwrap();
 
+    // Order-aware mock systemctl logging into ctl_log too so we can assert stop precedes reset
+    write_executable(
+        &mock_bin.join("systemctl"),
+        &format!(
+            "#!/usr/bin/env bash\necho \"systemctl $*\" >> \"{}\"\necho \"systemctl $*\" >> \"{}\"\n",
+            sys_log.display(),
+            ctl_log.display()
+        ),
+    );
     write_executable(
         &test_root.join("usr/local/bin/asusfanctl"),
         &format!(
@@ -778,27 +796,57 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
             ctl_log.display()
         ),
     );
-    fs::write(test_root.join("etc/sudoers.d/asusfanctl"), "rule").unwrap();
-    fs::write(test_root.join("etc/sudoers.d/asus-fan-ctl"), "legacy").unwrap();
-    fs::write(test_root.join("var/lib/asus-fan-ctl/config.json"), "{}").unwrap();
-    fs::write(
-        test_root.join("etc/systemd/system/asus-fan-watch.service"),
-        "unit",
-    )
-    .unwrap();
-    fs::write(user_home_in_root.join(".local/bin/asusfangui"), "gui").unwrap();
-    fs::write(
-        user_home_in_root.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"),
-        "png",
-    )
-    .unwrap();
-    fs::write(
-        user_home_in_root.join(".local/share/applications/asusfangui.desktop"),
-        "desktop",
-    )
-    .unwrap();
 
-    setup_mock_systemctl_and_visudo(&mock_bin, &sys_log, false);
+    let seeded_files = [
+        "opt/asus-fan-ctl/uninstall.sh",
+        "opt/asus-fan-ctl/asus_fan/mod.py",
+        "opt/asus-fan-ctl/rog-fan-switcher.py",
+        "var/lib/asus-fan-ctl/config.json",
+        "var/lib/asus-fan-ctl/legacy-v1-backup/factory_backup.env",
+        "etc/sudoers.d/asusfanctl",
+        "etc/sudoers.d/asus-fan-ctl",
+        "etc/sudoers.d/rog-fan-ctl",
+        "etc/sudoers.d/rog-fan-switcher",
+        "etc/systemd/system/asus-fan-watch.service",
+        "etc/systemd/system/asus-fan-service.service",
+        "etc/systemd/system/asus-fan-watcher.service",
+        "etc/systemd/system/asus-fan-ctl.service",
+        "etc/systemd/system/rog-fan-control.service",
+        "etc/systemd/system/multi-user.target.wants/asus-fan-watch.service",
+        "etc/systemd/system/multi-user.target.wants/asus-fan-service.service",
+        "etc/systemd/system/multi-user.target.wants/rog-fan-control.service",
+        "usr/local/bin/asus-fan-ctl",
+        "usr/local/bin/asus-fan-service",
+        "usr/local/bin/asus-fan-watcher",
+        "usr/local/bin/asus-fan-switcher",
+        "usr/local/bin/rog-fan-switcher",
+        "usr/share/applications/asus-fan-switcher.desktop",
+        "usr/share/applications/rog-fan-switcher.desktop",
+        "usr/local/share/applications/asus-fan-switcher.desktop",
+        "usr/local/share/applications/rog-fan-switcher.desktop",
+    ];
+    for rel in seeded_files {
+        let path = test_root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "legacy").unwrap();
+    }
+
+    let seeded_user_files = [
+        ".local/bin/asusfangui",
+        ".local/bin/asus-fan-switcher",
+        ".local/bin/rog-fan-switcher",
+        ".local/share/applications/asusfangui.desktop",
+        ".local/share/applications/asus-fan-switcher.desktop",
+        ".local/share/applications/rog-fan-switcher.desktop",
+        ".local/share/icons/hicolor/128x128/apps/asusfangui.png",
+        ".local/share/icons/hicolor/128x128/apps/asus-fan-switcher.png",
+        ".local/share/icons/hicolor/128x128/apps/asus-rog.png",
+    ];
+    for rel in seeded_user_files {
+        let path = user_home_in_root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "legacy").unwrap();
+    }
 
     let out = Command::new("bash")
         .arg(root.join("uninstall.sh"))
@@ -814,24 +862,36 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let ctl_calls = fs::read_to_string(&ctl_log).expect("ctl log");
-    assert!(ctl_calls.contains("asusfanctl reset"));
+    let timeline = fs::read_to_string(&ctl_log).expect("timeline log");
+    let stop_pos = timeline
+        .find("systemctl stop asus-fan-watch.service")
+        .expect("watcher stop must run");
+    let reset_pos = timeline
+        .find("asusfanctl reset")
+        .expect("factory reset must run");
+    assert!(
+        stop_pos < reset_pos,
+        "watcher must stop before factory reset; log:\n{timeline}"
+    );
 
     let sys_calls = fs::read_to_string(&sys_log).expect("sys log");
     assert!(sys_calls.contains("systemctl disable --now asus-fan-watch.service"));
+    assert!(sys_calls.contains("systemctl disable --now rog-fan-control.service"));
     assert!(sys_calls.contains("systemctl daemon-reload"));
 
-    for gone in [
-        test_root.join("opt/asus-fan-ctl"),
-        test_root.join("var/lib/asus-fan-ctl"),
-        test_root.join("usr/local/bin/asusfanctl"),
-        test_root.join("etc/sudoers.d/asusfanctl"),
-        test_root.join("etc/sudoers.d/asus-fan-ctl"),
-        test_root.join("etc/systemd/system/asus-fan-watch.service"),
-        user_home_in_root.join(".local/bin/asusfangui"),
-        user_home_in_root.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"),
-        user_home_in_root.join(".local/share/applications/asusfangui.desktop"),
-    ] {
-        assert!(!gone.exists(), "expected removed: {}", gone.display());
+    for rel in seeded_files {
+        assert!(
+            !test_root.join(rel).exists(),
+            "expected removed: {rel}"
+        );
+    }
+    assert!(!test_root.join("opt/asus-fan-ctl").exists());
+    assert!(!test_root.join("var/lib/asus-fan-ctl").exists());
+    assert!(!test_root.join("usr/local/bin/asusfanctl").exists());
+    for rel in seeded_user_files {
+        assert!(
+            !user_home_in_root.join(rel).exists(),
+            "expected user artifact removed: {rel}"
+        );
     }
 }

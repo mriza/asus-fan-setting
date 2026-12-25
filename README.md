@@ -91,13 +91,19 @@ To install a specific version tag, set `ASUS_FAN_VERSION=v0.3.0`. When building 
 
 ### Uninstall (`uninstall.sh`)
 
-If you kept the release tarball or repository checkout, run:
+If you installed via `curl | bash` or a release tarball, run the installed uninstaller directly:
+
+```bash
+sudo /opt/asus-fan-ctl/uninstall.sh
+```
+
+Or from a repository checkout / extracted tarball:
 
 ```bash
 ./uninstall.sh
 ```
 
-`uninstall.sh` restores **Factory Default** fan curves (`asusfanctl reset`), disables and removes all systemd units (current and legacy), removes `/usr/local/bin/asusfanctl`, `/etc/sudoers.d/asusfanctl`, `/opt/asus-fan-ctl/`, `/var/lib/asus-fan-ctl/`, and `~/.local/` GUI files (`asusfangui`, icon, and desktop shortcut).
+`uninstall.sh` stops active watcher services (`asus-fan-watch.service`, `asus-fan-watcher.service`) first, restores **Factory Default** fan curves (`asusfanctl reset` with legacy `asus-fan-ctl` fallback), disables and removes all current and legacy v1/v2 systemd units (including `*.wants` symlinks and `rog-fan-control.service`), removes `/usr/local/bin/` current & legacy binaries, `/etc/sudoers.d/` current & legacy rules, `/usr/share/applications/` & `/usr/local/share/applications/` legacy `.desktop` files, `/opt/asus-fan-ctl/`, `/var/lib/asus-fan-ctl/` (including `legacy-v1-backup/`), and `~/.local/` current & legacy GUI binaries, icons, and desktop shortcuts.
 
 ## CLI & GUI Usage
 
@@ -135,10 +141,10 @@ python3 verify/mutate.py
 ldd target/release/asusfanctl
 ```
 
-## Contributing
+## Documentation & Community
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace layout, Fedora/Ubuntu GPUI build dependencies, design invariants, and pull request verification rules.
-
-## License
-
-Licensed under the [MIT License](LICENSE).
+- [CHANGELOG.md](CHANGELOG.md) — release history and upgrade notes
+- [SECURITY.md](SECURITY.md) — vulnerability reporting and security architecture
+- [CONTRIBUTING.md](CONTRIBUTING.md) — workspace layout, build dependencies, design invariants, and PR checklist
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community standards (Contributor Covenant v2.1)
+- [LICENSE](LICENSE) — MIT License

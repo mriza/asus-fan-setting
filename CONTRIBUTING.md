@@ -36,8 +36,8 @@ cd asus-fan-setting
     gcc pkgconf-pkg-config \
     fontconfig-devel freetype-devel \
     libxkbcommon-devel libxkbcommon-x11-devel \
-    wayland-devel libxcb-devel \
-    vulkan-loader mesa-vulkan-drivers
+    wayland-devel libX11-devel libxcb-devel \
+    xcb-util-renderutil-devel vulkan-loader-devel
   ```
 
 ### Repository Layout
@@ -85,6 +85,11 @@ cargo build --release --workspace
 ldd target/release/asusfanctl
 bash -n install.sh uninstall.sh
 ```
+
+## Community & Security
+
+- Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- To report security vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 ## Pull Request Checklist
 

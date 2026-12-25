@@ -321,6 +321,9 @@ run_privileged_install() {
     atomic_install_file 0644 "${payload_dir}/systemd/asus-fan-boot.service" "${opt_dir}/systemd/asus-fan-boot.service"
     atomic_install_file 0644 "${payload_dir}/systemd/asus-fan-wake.service" "${opt_dir}/systemd/asus-fan-wake.service"
     atomic_install_file 0644 "${payload_dir}/systemd/asus-fan-watch.service" "${opt_dir}/systemd/asus-fan-watch.service"
+    if [[ -f "${payload_dir}/uninstall.sh" ]]; then
+        atomic_install_file 0755 "${payload_dir}/uninstall.sh" "${opt_dir}/uninstall.sh"
+    fi
 
     local ctl_target="/opt/asus-fan-ctl/bin/asusfanctl"
     local unit_prefix="/opt/asus-fan-ctl/systemd"
