@@ -336,14 +336,14 @@ impl SettingsView {
                     Ok(_) => {
                         this.curve_save_status =
                             Some((false, format!("Saved {display} curve successfully.")));
-                        let _ = app_entity.update(cx, |app, cx| {
+                        app_entity.update(cx, |app, cx| {
                             app.refresh_status(cx);
                         });
                     }
                     Err(err) => {
                         this.curve_save_status =
                             Some((true, format_command_error("Save failed", &err)));
-                        let _ = app_entity.update(cx, |app, cx| {
+                        app_entity.update(cx, |app, cx| {
                             app.refresh_logs(cx);
                         });
                     }
@@ -982,11 +982,7 @@ impl SettingsView {
                                     .justify_center()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if is_err {
-                                        TEXT_ERROR
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }))
+                                    .text_color(rgb(if is_err { TEXT_ERROR } else { TEXT_PRIMARY }))
                                     .child(format!("{pct}%")),
                             )
                             .child(

@@ -44,16 +44,8 @@ pub(crate) const TEXT_ERROR: u32 = 0xf87171;
 const OVERLAY_SCRIM: u32 = 0x000000b8;
 
 const MAIN_MODE_RADIOS: [(MainModeChoice, &str, &str); 3] = [
-    (
-        MainModeChoice::Factory,
-        "radio-factory",
-        "Factory Default — Original hardware fan curve",
-    ),
-    (
-        MainModeChoice::Auto,
-        "radio-auto",
-        "Auto — Follow system Power Mode",
-    ),
+    (MainModeChoice::Factory, "radio-factory", "Factory Default — Original hardware fan curve"),
+    (MainModeChoice::Auto, "radio-auto", "Auto — Follow system Power Mode"),
     (MainModeChoice::Manual, "radio-manual", "Manual — Fixed profile"),
 ];
 
@@ -306,11 +298,7 @@ impl FanSwitcherApp {
                         FontWeight::NORMAL
                     })
                     .bg(rgb(if selected { BG_HOVER } else { BG_MENU }))
-                    .text_color(rgb(if selected {
-                        TEXT_ACCENT
-                    } else {
-                        TEXT_PRIMARY
-                    }))
+                    .text_color(rgb(if selected { TEXT_ACCENT } else { TEXT_PRIMARY }))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(BG_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {

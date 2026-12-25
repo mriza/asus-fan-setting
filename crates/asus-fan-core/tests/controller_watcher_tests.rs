@@ -809,10 +809,7 @@ fn save_custom_profile_validates_floor_channels_and_active_apply() {
     ]);
     mode_flag.store(2, Ordering::Release);
     assert!(controller.save_custom_profile("user1", &valid_v2).is_err());
-    assert_eq!(
-        fs::read_to_string(state_store.profiles_file()).unwrap(),
-        profiles_active_before
-    );
+    assert_eq!(fs::read_to_string(state_store.profiles_file()).unwrap(), profiles_active_before);
     let latest_err = controller.event_log().read_recent(1);
     assert_eq!(latest_err[0].level, LogLevel::Error);
     assert_eq!(latest_err[0].action, "save-profile");

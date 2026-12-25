@@ -19,7 +19,7 @@ pub fn filter_entries<'a>(entries: &'a [LogEntry], filter: LogFilter) -> Vec<&'a
             LogFilter::WarningsAndErrors => matches!(entry.level, LogLevel::Warn | LogLevel::Error),
             LogFilter::ProfileChanges => matches!(
                 entry.action.as_str(),
-                "set-mode" | "sync" | "reset" | "save-profile" | "setup"
+                "setup" | "set-mode" | "sync" | "reset" | "save-profile" | "self-update"
             ),
         })
         .collect()

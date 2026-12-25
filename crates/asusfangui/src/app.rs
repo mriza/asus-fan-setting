@@ -980,7 +980,7 @@ impl FanSwitcherApp {
                     }
                     Err(err) => {
                         this.feedback = Some((true, format_command_error("Reset failed", &err)));
-                        cx.notify();
+                        this.refresh_logs(cx);
                     }
                 }
             });

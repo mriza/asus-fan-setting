@@ -144,7 +144,8 @@ impl EventLog {
     /// Logs a warning to stderr on I/O failure and never panics or returns an error.
     pub fn append(&self, level: LogLevel, source: &str, action: &str, message: impl Into<String>) {
         if let Err(err) = self.try_append(level, source, action, message.into()) {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr(),
                 "warning: failed to write event log {}: {err}",
                 self.log_file().display()
             );

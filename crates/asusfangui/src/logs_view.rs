@@ -13,16 +13,8 @@ use crate::views::{
 
 const FILTER_OPTIONS: [(LogFilter, &str, &str); 3] = [
     (LogFilter::All, "filter-all", "All"),
-    (
-        LogFilter::WarningsAndErrors,
-        "filter-alerts",
-        "Warnings & Errors",
-    ),
-    (
-        LogFilter::ProfileChanges,
-        "filter-changes",
-        "Profile Changes",
-    ),
+    (LogFilter::WarningsAndErrors, "filter-alerts", "Warnings & Errors"),
+    (LogFilter::ProfileChanges, "filter-changes", "Profile Changes"),
 ];
 
 fn level_badge(level: LogLevel) -> (&'static str, u32, u32, u32) {
@@ -168,12 +160,7 @@ impl Render for LogsView {
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(ts),
-                                )
+                                .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(ts))
                                 .child(
                                     div()
                                         .px_1p5()
