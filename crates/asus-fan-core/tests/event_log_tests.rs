@@ -118,7 +118,9 @@ fn file_stamp_changes_on_append() {
     let stamp1 = log.file_stamp().expect("stamp should exist after write");
 
     log.append(LogLevel::Info, "cli", "set-mode", "Second entry");
-    let stamp2 = log.file_stamp().expect("stamp should exist after second write");
+    let stamp2 = log
+        .file_stamp()
+        .expect("stamp should exist after second write");
 
     assert_ne!(stamp1, stamp2);
 }

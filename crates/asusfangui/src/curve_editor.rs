@@ -137,12 +137,16 @@ impl CurveEditorDraft {
             ));
         }
         if !(MIN_PCT..=MAX_PCT).contains(&pct) {
-            return Some(format!("Speed {pct}% is out of range ({MIN_PCT}..={MAX_PCT})"));
+            return Some(format!(
+                "Speed {pct}% is out of range ({MIN_PCT}..={MAX_PCT})"
+            ));
         }
         if idx > 0 {
             let (prev_t, prev_p) = pts[idx - 1];
             if temp_c < prev_t {
-                return Some(format!("Temperature {temp_c}°C is below previous {prev_t}°C"));
+                return Some(format!(
+                    "Temperature {temp_c}°C is below previous {prev_t}°C"
+                ));
             }
             if pct < prev_p {
                 return Some(format!("Speed {pct}% is below previous {prev_p}%"));
@@ -160,7 +164,9 @@ impl CurveEditorDraft {
         };
         if pwm < floor_pwm {
             let floor_pct = min_allowed_pct_for_pwm(floor_pwm);
-            return Some(format!("Below Factory Default floor ({floor_pct}% at {temp_c}°C)"));
+            return Some(format!(
+                "Below Factory Default floor ({floor_pct}% at {temp_c}°C)"
+            ));
         }
 
         None
@@ -193,7 +199,11 @@ impl CurveEditorDraft {
             return;
         }
         let min_t = if idx == 0 { MIN_TEMP_C } else { pts[idx - 1].0 };
-        let max_t = if idx + 1 >= pts.len() { MAX_TEMP_C } else { pts[idx + 1].0 };
+        let max_t = if idx + 1 >= pts.len() {
+            MAX_TEMP_C
+        } else {
+            pts[idx + 1].0
+        };
         pts[idx].0 = pts[idx].0.saturating_add(delta).clamp(min_t, max_t);
     }
 
@@ -213,7 +223,11 @@ impl CurveEditorDraft {
         }
         let cur = pts[idx].1;
         if delta > 0 {
-            let max_p = if idx + 1 >= pts.len() { MAX_PCT } else { pts[idx + 1].1 };
+            let max_p = if idx + 1 >= pts.len() {
+                MAX_PCT
+            } else {
+                pts[idx + 1].1
+            };
             if cur >= max_p {
                 return;
             }

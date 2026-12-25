@@ -76,11 +76,17 @@ fn normalize_manual_profile(profile: &str) -> String {
 /// Map a backend `user_mode` string into the 3-mode radio choice plus selected manual profile.
 pub fn split_user_mode(user_mode: Option<&str>, current_manual: &str) -> (MainModeChoice, String) {
     match user_mode {
-        Some("auto") => (MainModeChoice::Auto, normalize_manual_profile(current_manual)),
+        Some("auto") => (
+            MainModeChoice::Auto,
+            normalize_manual_profile(current_manual),
+        ),
         Some(mode) if MANUAL_PROFILE_OPTIONS.iter().any(|(id, _)| *id == mode) => {
             (MainModeChoice::Manual, mode.to_string())
         }
-        _ => (MainModeChoice::Factory, normalize_manual_profile(current_manual)),
+        _ => (
+            MainModeChoice::Factory,
+            normalize_manual_profile(current_manual),
+        ),
     }
 }
 
@@ -378,7 +384,10 @@ pub fn run_privileged_cmd_with_stdin(
             if err.kind() != io::ErrorKind::BrokenPipe {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Failed to write stdin for {}: {err}", cmd_vec.join(" ")));
+                return Err(format!(
+                    "Failed to write stdin for {}: {err}",
+                    cmd_vec.join(" ")
+                ));
             }
         }
     }

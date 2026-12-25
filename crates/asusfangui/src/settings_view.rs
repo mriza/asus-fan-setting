@@ -19,8 +19,8 @@ use crate::settings_store::{
 };
 use crate::views::{
     button_primary, button_secondary, CloseWindow, BG_BTN_PRIMARY, BG_CARD, BG_CARD_ALT,
-    BG_ERROR_ROW, BG_HOVER, BG_MENU, BG_ROOT, BORDER_ERROR, BORDER_SUBTLE, TEXT_ACCENT,
-    TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS,
+    BG_ERROR_ROW, BG_HOVER, BG_MENU, BG_ROOT, BORDER_ERROR, BORDER_SUBTLE, TEXT_ACCENT, TEXT_ERROR,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS,
 };
 
 const PROFILE_PILLS: [(&str, &str); 6] = [
@@ -387,11 +387,7 @@ impl SettingsView {
                     } else {
                         BORDER_SUBTLE
                     }))
-                    .text_color(rgb(if active {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    }))
+                    .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                     .cursor_pointer()
                     .when(!active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
@@ -492,19 +488,18 @@ impl SettingsView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                                    "Fine-tune ({MIN_POLL_INTERVAL_SECS}–{MAX_POLL_INTERVAL_SECS}s):"
-                                )),
-                            )
-                            .child(
-                                stepper_button("btn-poll-dec", "−", can_dec).when(can_dec, |el| {
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
+                                "Fine-tune ({MIN_POLL_INTERVAL_SECS}–{MAX_POLL_INTERVAL_SECS}s):"
+                            )))
+                            .child(stepper_button("btn-poll-dec", "−", can_dec).when(
+                                can_dec,
+                                |el| {
                                     el.on_click(cx.listener(move |this, _, _, cx| {
                                         let next = current_secs.saturating_sub(1);
                                         this.apply_poll_interval(next, cx);
                                     }))
-                                }),
-                            )
+                                },
+                            ))
                             .child(
                                 div()
                                     .min_w(px(44.0))
@@ -515,14 +510,15 @@ impl SettingsView {
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .child(format!("{current_secs}s")),
                             )
-                            .child(
-                                stepper_button("btn-poll-inc", "+", can_inc).when(can_inc, |el| {
+                            .child(stepper_button("btn-poll-inc", "+", can_inc).when(
+                                can_inc,
+                                |el| {
                                     el.on_click(cx.listener(move |this, _, _, cx| {
                                         let next = current_secs.saturating_add(1);
                                         this.apply_poll_interval(next, cx);
                                     }))
-                                }),
-                            ),
+                                },
+                            )),
                     )
                     .when_some(self.poll_save_status.as_ref(), |el, (is_err, msg)| {
                         el.child(
@@ -644,11 +640,7 @@ impl SettingsView {
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if selected {
-                        TEXT_ACCENT
-                    } else {
-                        BORDER_SUBTLE
-                    }))
+                    .border_color(rgb(if selected { TEXT_ACCENT } else { BORDER_SUBTLE }))
                     .bg(rgb(if selected { BG_MENU } else { BG_ROOT }))
                     .text_xs()
                     .font_weight(if selected {
@@ -656,11 +648,7 @@ impl SettingsView {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(rgb(if selected {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_MUTED
-                    }))
+                    .text_color(rgb(if selected { TEXT_PRIMARY } else { TEXT_MUTED }))
                     .cursor_pointer()
                     .when(!selected, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -785,13 +773,11 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                    "{} — read-only preview for {}.",
-                    profile_display_name(&self.selected_profile),
-                    channel_header(channel)
-                )),
-            )
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
+                "{} — read-only preview for {}.",
+                profile_display_name(&self.selected_profile),
+                channel_header(channel)
+            )))
             .child(table)
     }
 
@@ -1035,12 +1021,10 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                    "Editing {profile_label} — points must stay monotonic and at or above \
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
+                "Editing {profile_label} — points must stay monotonic and at or above \
                      Factory Default. Seeded from {seed_name}."
-                )),
-            )
+            )))
             .child(table)
             .when_some(self.curve_save_status.as_ref(), |el, (is_err, msg)| {
                 el.child(
@@ -1065,11 +1049,9 @@ impl SettingsView {
                                 button_secondary("btn-reset-draft", reset_label, can_edit).when(
                                     can_edit,
                                     |el| {
-                                        el.on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.reset_draft_to_seed(cx);
-                                            }),
-                                        )
+                                        el.on_click(cx.listener(|this, _, _, cx| {
+                                            this.reset_draft_to_seed(cx);
+                                        }))
                                     },
                                 ),
                             )
@@ -1085,10 +1067,10 @@ impl SettingsView {
                             ),
                     )
                     .child(
-                        button_primary("btn-save-draft", save_label, can_save).when(
-                            can_save,
-                            |el| el.on_click(cx.listener(|this, _, _, cx| this.save_draft(cx))),
-                        ),
+                        button_primary("btn-save-draft", save_label, can_save)
+                            .when(can_save, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| this.save_draft(cx)))
+                            }),
                     ),
             )
     }
@@ -1187,14 +1169,12 @@ impl Render for SettingsView {
                         SettingsTab::FanCurves => self.render_fan_curves_tab(cx).into_any_element(),
                     }),
             )
-            .child(
-                div().flex().justify_end().child(
-                    button_secondary("btn-settings-close", "Close", true).on_click(cx.listener(
-                        |_, _, window, _| {
-                            window.remove_window();
-                        },
-                    )),
-                ),
-            )
+            .child(div().flex().justify_end().child(
+                button_secondary("btn-settings-close", "Close", true).on_click(cx.listener(
+                    |_, _, window, _| {
+                        window.remove_window();
+                    },
+                )),
+            ))
     }
 }

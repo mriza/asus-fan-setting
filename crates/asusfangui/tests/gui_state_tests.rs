@@ -522,7 +522,10 @@ fn logs_model_filters_alert_badge_and_timestamp() {
 
     let changes = filter_entries(&entries, LogFilter::ProfileChanges);
     let change_actions: Vec<&str> = changes.iter().map(|e| e.action.as_str()).collect();
-    assert_eq!(change_actions, vec!["sync", "set-mode", "self-update", "save-profile"]);
+    assert_eq!(
+        change_actions,
+        vec!["sync", "set-mode", "self-update", "save-profile"]
+    );
 
     assert_eq!(latest_alert_level(&[]), None);
     assert_eq!(latest_alert_level(&entries[2..]), None);

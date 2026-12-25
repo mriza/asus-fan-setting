@@ -258,7 +258,8 @@ impl FanWatcher {
         if let Err(exc) = self.controller.sync_with_error_logging(false) {
             let msg = exc.to_string();
             eprintln!("WARN: initial watcher sync failed: {msg}");
-            self.controller.log_event_as(LogLevel::Error, "watch", "sync", &msg);
+            self.controller
+                .log_event_as(LogLevel::Error, "watch", "sync", &msg);
             last_sync_error = Some(msg);
         }
 
@@ -376,7 +377,8 @@ impl FanWatcher {
                     let msg = exc.to_string();
                     eprintln!("WARN: watcher sync failed: {msg}");
                     if last_sync_error.as_deref() != Some(&msg) {
-                        self.controller.log_event_as(LogLevel::Error, "watch", "sync", &msg);
+                        self.controller
+                            .log_event_as(LogLevel::Error, "watch", "sync", &msg);
                         last_sync_error = Some(msg);
                     }
                 }

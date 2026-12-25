@@ -13,8 +13,16 @@ use crate::views::{
 
 const FILTER_OPTIONS: [(LogFilter, &str, &str); 3] = [
     (LogFilter::All, "filter-all", "All"),
-    (LogFilter::WarningsAndErrors, "filter-alerts", "Warnings & Errors"),
-    (LogFilter::ProfileChanges, "filter-changes", "Profile Changes"),
+    (
+        LogFilter::WarningsAndErrors,
+        "filter-alerts",
+        "Warnings & Errors",
+    ),
+    (
+        LogFilter::ProfileChanges,
+        "filter-changes",
+        "Profile Changes",
+    ),
 ];
 
 fn level_badge(level: LogLevel) -> (&'static str, u32, u32, u32) {
@@ -99,11 +107,7 @@ impl LogsView {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(rgb(if active {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    }))
+                    .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                     .cursor_pointer()
                     .when(!active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
@@ -122,7 +126,11 @@ impl Render for LogsView {
         let count_text = format!(
             "{} {} shown ({} total)",
             filtered.len(),
-            if filtered.len() == 1 { "event" } else { "events" },
+            if filtered.len() == 1 {
+                "event"
+            } else {
+                "events"
+            },
             entries_snapshot.len()
         );
 
@@ -244,13 +252,11 @@ impl Render for LogsView {
                                 button_secondary("btn-logs-refresh", "Refresh", true)
                                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                             )
-                            .child(
-                                button_secondary("btn-logs-close", "Close", true).on_click(
-                                    cx.listener(|_, _, window, _| {
-                                        window.remove_window();
-                                    }),
-                                ),
-                            ),
+                            .child(button_secondary("btn-logs-close", "Close", true).on_click(
+                                cx.listener(|_, _, window, _| {
+                                    window.remove_window();
+                                }),
+                            )),
                     ),
             )
     }

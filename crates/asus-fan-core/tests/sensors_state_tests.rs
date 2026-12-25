@@ -165,7 +165,10 @@ fn state_atomic_roundtrip_and_clear_preserves_factory() {
     assert!(!store.is_initialized());
 
     let mut profiles = BTreeMap::new();
-    for (idx, name) in ["quiet", "balanced", "performance", "user1", "user2"].iter().enumerate() {
+    for (idx, name) in ["quiet", "balanced", "performance", "user1", "user2"]
+        .iter()
+        .enumerate()
+    {
         let mut ch_map = BTreeMap::new();
         ch_map.insert("pwm1".to_string(), sample_curve(30, 10 + (idx as i32) * 15));
         ch_map.insert("pwm2".to_string(), sample_curve(30, 15 + (idx as i32) * 15));

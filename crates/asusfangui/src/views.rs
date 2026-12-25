@@ -44,9 +44,21 @@ pub(crate) const TEXT_ERROR: u32 = 0xf87171;
 const OVERLAY_SCRIM: u32 = 0x000000b8;
 
 const MAIN_MODE_RADIOS: [(MainModeChoice, &str, &str); 3] = [
-    (MainModeChoice::Factory, "radio-factory", "Factory Default — Original hardware fan curve"),
-    (MainModeChoice::Auto, "radio-auto", "Auto — Follow system Power Mode"),
-    (MainModeChoice::Manual, "radio-manual", "Manual — Fixed profile"),
+    (
+        MainModeChoice::Factory,
+        "radio-factory",
+        "Factory Default — Original hardware fan curve",
+    ),
+    (
+        MainModeChoice::Auto,
+        "radio-auto",
+        "Auto — Follow system Power Mode",
+    ),
+    (
+        MainModeChoice::Manual,
+        "radio-manual",
+        "Manual — Fixed profile",
+    ),
 ];
 
 fn format_rpm(value: Option<i32>) -> String {
@@ -380,12 +392,9 @@ impl FanSwitcherApp {
                     )
                     .when_some(alert, |row, level| {
                         let (label, fg, bg, border) = match level {
-                            LogLevel::Warn => (
-                                "⚠ Warning · View Logs",
-                                TEXT_WARN,
-                                BG_WARN_BOX,
-                                BORDER_WARN,
-                            ),
+                            LogLevel::Warn => {
+                                ("⚠ Warning · View Logs", TEXT_WARN, BG_WARN_BOX, BORDER_WARN)
+                            }
                             LogLevel::Error => (
                                 "⚠ Error · View Logs",
                                 TEXT_ERROR,

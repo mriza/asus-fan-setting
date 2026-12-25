@@ -458,7 +458,11 @@ impl FanController {
             self.state_store.save_profiles(&updated_profiles)?;
         }
 
-        let status = if applied_live { "saved_and_applied" } else { "saved" };
+        let status = if applied_live {
+            "saved_and_applied"
+        } else {
+            "saved"
+        };
         Ok((
             ActionPayload {
                 ok: true,
