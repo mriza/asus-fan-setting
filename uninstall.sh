@@ -92,6 +92,7 @@ if [[ -n "$TARGET_HOME" && -d "$TARGET_HOME" ]]; then
           "${TARGET_HOME}/.local/share/icons/hicolor/128x128/apps/asusfangui.png" \
           "${TARGET_HOME}/.local/share/icons/hicolor/128x128/apps/asus-fan-switcher.png" \
           "${TARGET_HOME}/.local/share/icons/hicolor/128x128/apps/asus-rog.png"
+    rm -rf "${TARGET_HOME}/.config/asusfangui"
     if command -v update-desktop-database &>/dev/null; then
         update-desktop-database "${TARGET_HOME}/.local/share/applications" &>/dev/null || true
     fi

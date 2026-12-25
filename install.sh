@@ -245,7 +245,7 @@ install_sudoers_rule() {
     local sudoers_dir="$2"
     local rule tmp
     mkdir -p "$sudoers_dir"
-    rule="${target_user} ALL=(root) NOPASSWD: /usr/local/bin/asusfanctl status, /usr/local/bin/asusfanctl status --with-curves, /usr/local/bin/asusfanctl setup, /usr/local/bin/asusfanctl set-mode factory, /usr/local/bin/asusfanctl set-mode auto, /usr/local/bin/asusfanctl set-mode quiet, /usr/local/bin/asusfanctl set-mode balanced, /usr/local/bin/asusfanctl set-mode performance, /usr/local/bin/asusfanctl sync, /usr/local/bin/asusfanctl reset, /usr/local/bin/asusfanctl check-update, /usr/local/bin/asusfanctl self-update"
+    rule="${target_user} ALL=(root) NOPASSWD: /usr/local/bin/asusfanctl status, /usr/local/bin/asusfanctl status --with-curves, /usr/local/bin/asusfanctl setup, /usr/local/bin/asusfanctl set-mode factory, /usr/local/bin/asusfanctl set-mode auto, /usr/local/bin/asusfanctl set-mode quiet, /usr/local/bin/asusfanctl set-mode balanced, /usr/local/bin/asusfanctl set-mode performance, /usr/local/bin/asusfanctl set-mode user1, /usr/local/bin/asusfanctl set-mode user2, /usr/local/bin/asusfanctl save-profile user1, /usr/local/bin/asusfanctl save-profile user2, /usr/local/bin/asusfanctl sync, /usr/local/bin/asusfanctl reset, /usr/local/bin/asusfanctl check-update, /usr/local/bin/asusfanctl self-update"
     tmp="$(mktemp "${sudoers_dir}/.asusfanctl.tmp.XXXXXX")"
     printf '%s\n' "$rule" > "$tmp"
     chmod 0440 "$tmp"

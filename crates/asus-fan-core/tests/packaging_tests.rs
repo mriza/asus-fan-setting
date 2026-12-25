@@ -293,11 +293,11 @@ fn systemd_units_point_to_asusfanctl_only() {
     let expected = [
         (
             "systemd/asus-fan-boot.service",
-            "ExecStart=/usr/local/bin/asusfanctl sync",
+            "ExecStart=/usr/local/bin/asusfanctl sync --source boot",
         ),
         (
             "systemd/asus-fan-wake.service",
-            "ExecStart=/usr/local/bin/asusfanctl sync",
+            "ExecStart=/usr/local/bin/asusfanctl sync --source wake",
         ),
         (
             "systemd/asus-fan-watch.service",
@@ -650,6 +650,10 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
          /usr/local/bin/asusfanctl set-mode quiet, \
          /usr/local/bin/asusfanctl set-mode balanced, \
          /usr/local/bin/asusfanctl set-mode performance, \
+         /usr/local/bin/asusfanctl set-mode user1, \
+         /usr/local/bin/asusfanctl set-mode user2, \
+         /usr/local/bin/asusfanctl save-profile user1, \
+         /usr/local/bin/asusfanctl save-profile user2, \
          /usr/local/bin/asusfanctl sync, \
          /usr/local/bin/asusfanctl reset, \
          /usr/local/bin/asusfanctl check-update, \
@@ -657,6 +661,7 @@ fn from_updater_verifies_sha256_before_stopping_watch_and_restarts_on_mid_replac
     );
     assert_eq!(sudoers.trim(), expected_sudoers);
     assert!(!sudoers.contains("--state-dir"));
+    assert!(!sudoers.contains('*'));
 
     let sys_log_c = fs::read_to_string(&log_c).unwrap();
     assert!(sys_log_c.contains("systemctl stop asus-fan-watch.service"));
@@ -857,6 +862,7 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
         "opt/asus-fan-ctl/asus_fan/mod.py",
         "opt/asus-fan-ctl/rog-fan-switcher.py",
         "var/lib/asus-fan-ctl/config.json",
+        "var/lib/asus-fan-ctl/events.log",
         "var/lib/asus-fan-ctl/legacy-v1-backup/factory_backup.env",
         "etc/sudoers.d/asusfanctl",
         "etc/sudoers.d/asus-fan-ctl",
@@ -896,6 +902,7 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
         ".local/share/icons/hicolor/128x128/apps/asusfangui.png",
         ".local/share/icons/hicolor/128x128/apps/asus-fan-switcher.png",
         ".local/share/icons/hicolor/128x128/apps/asus-rog.png",
+        ".config/asusfangui/settings.json",
     ];
     for rel in seeded_user_files {
         let path = user_home_in_root.join(rel);
@@ -946,4 +953,5 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
             "expected user artifact removed: {rel}"
         );
     }
+    assert!(!user_home_in_root.join(".config/asusfangui").exists());
 }

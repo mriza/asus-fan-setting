@@ -1,8 +1,8 @@
 //! Headless CLI and systemd daemon binary logic for `asusfanctl`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::io::RawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -11,7 +11,9 @@ use std::thread;
 use std::time::Duration;
 
 use asus_fan_core::controller::FanController;
+use asus_fan_core::curves::EDITABLE_PROFILE_NAMES;
 use asus_fan_core::error::AsusFanError;
+use asus_fan_core::event_log::{LogEntry, LogLevel};
 use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use asus_fan_core::updater::{check_latest_release, run_self_update_via_installer};
 use asus_fan_core::watcher::FanWatcher;
@@ -19,6 +21,11 @@ use asus_fan_core::APP_VERSION;
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+
+/// Maximum stdin payload size accepted by `asusfanctl save-profile` (64 KiB).
+pub const MAX_PROFILE_STDIN_BYTES: usize = 65_536;
+
+const VALID_SYNC_SOURCES: &[&str] = &["cli", "boot", "wake", "watch"];
 
 /// Environment override variables stripped when `asusfanctl` runs under `sudo`.
 pub const OVERRIDE_ENV_VARS: &[&str] = &[
@@ -151,7 +158,7 @@ struct Cli {
 enum Commands {
     /// Print current device, sensor, power mode, and profile status as JSON.
     Status {
-        /// Include full 4-profile curve tables in JSON output.
+        /// Include full 6-profile curve tables in JSON output.
         #[arg(long)]
         with_curves: bool,
     },
@@ -159,11 +166,26 @@ enum Commands {
     Setup,
     /// Save user mode and apply the resolved curve to hwmon.
     SetMode {
-        /// Mode: factory, auto, quiet, balanced, or performance.
+        /// Mode: factory, auto, quiet, balanced, performance, user1, or user2.
         mode: String,
     },
+    /// Validate and save a custom fan profile (user1 or user2) from stdin JSON.
+    SaveProfile {
+        /// Editable custom profile name: user1 or user2.
+        profile: String,
+    },
+    /// Print recent backend event log entries as JSON (newest first).
+    Logs {
+        /// Maximum number of log entries to return (clamped to 1..=500).
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
     /// Re-detect hwmon and reapply the saved mode.
-    Sync,
+    Sync {
+        /// Origin label recorded in the event log: cli, boot, wake, or watch.
+        #[arg(long, default_value = "cli")]
+        source: String,
+    },
     /// Restore factory curves and remove active custom config.
     Reset,
     /// Watch Power Mode changes and hwmon drift.
@@ -189,10 +211,33 @@ struct WatchStopPayload<'a> {
 }
 
 #[derive(Debug, Serialize)]
+struct LogsPayload {
+    ok: bool,
+    entries: Vec<LogEntry>,
+}
+
+#[derive(Debug, Serialize)]
 struct ErrorPayload<'a> {
     ok: bool,
     error: &'a str,
     message: String,
+}
+
+enum CliError {
+    Core(AsusFanError),
+    InvalidArguments(String),
+}
+
+impl From<AsusFanError> for CliError {
+    fn from(err: AsusFanError) -> Self {
+        Self::Core(err)
+    }
+}
+
+impl From<io::Error> for CliError {
+    fn from(err: io::Error) -> Self {
+        Self::Core(AsusFanError::Io(err))
+    }
 }
 
 fn is_non_root_sudo_user(sudo_user: Option<&str>) -> bool {
@@ -286,7 +331,22 @@ fn resolve_state_dir(cli_state_dir: Option<PathBuf>) -> PathBuf {
     })
 }
 
-fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), AsusFanError> {
+fn read_profile_from_stdin() -> Result<BTreeMap<String, Vec<(i32, i32)>>, CliError> {
+    let mut buf = Vec::new();
+    io::stdin()
+        .lock()
+        .take((MAX_PROFILE_STDIN_BYTES + 1) as u64)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_PROFILE_STDIN_BYTES {
+        return Err(CliError::InvalidArguments(format!(
+            "Profile JSON payload exceeds {MAX_PROFILE_STDIN_BYTES} bytes"
+        )));
+    }
+    serde_json::from_slice::<BTreeMap<String, Vec<(i32, i32)>>>(&buf)
+        .map_err(|err| CliError::InvalidArguments(format!("Invalid profile JSON: {err}")))
+}
+
+fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError> {
     enforce_sudo_privilege_boundary(euid, sudo_user, cli.state_dir.is_some())?;
     sanitize_process_env(euid, sudo_user);
 
@@ -300,30 +360,58 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), AsusFanEr
     match cli.command {
         Commands::Status { with_curves } => {
             let status = controller.status(with_curves);
-            print_json(&status)
+            print_json(&status)?;
+            Ok(())
         }
         Commands::Setup => {
             let res = controller.setup()?;
-            print_json(&res)
+            print_json(&res)?;
+            Ok(())
         }
         Commands::SetMode { mode } => {
             let res = controller.set_mode(&mode)?;
-            print_json(&res)
+            print_json(&res)?;
+            Ok(())
         }
-        Commands::Sync => {
-            let res = controller.sync()?;
-            print_json(&res)
+        Commands::SaveProfile { profile } => {
+            if !EDITABLE_PROFILE_NAMES.contains(&profile.as_str()) {
+                return Err(AsusFanError::InvalidMode(format!(
+                    "Profile {profile:?} is not editable. Choose one of {EDITABLE_PROFILE_NAMES:?}"
+                ))
+                .into());
+            }
+            let curves = read_profile_from_stdin()?;
+            let res = controller.save_custom_profile(&profile, &curves)?;
+            print_json(&res)?;
+            Ok(())
+        }
+        Commands::Logs { limit } => {
+            let clamped = limit.clamp(1, 500);
+            let entries = controller.event_log().read_recent(clamped);
+            print_json(&LogsPayload { ok: true, entries })?;
+            Ok(())
+        }
+        Commands::Sync { source } => {
+            if !VALID_SYNC_SOURCES.contains(&source.as_str()) {
+                return Err(CliError::InvalidArguments(format!(
+                    "Invalid sync source: {source:?}. Choose one of {VALID_SYNC_SOURCES:?}"
+                )));
+            }
+            let res = controller.with_log_source(source).sync()?;
+            print_json(&res)?;
+            Ok(())
         }
         Commands::Reset => {
             let res = controller.reset()?;
-            print_json(&res)
+            print_json(&res)?;
+            Ok(())
         }
         Commands::Watch {
             debounce_ms,
             poll_ms,
         } => {
             let watcher = FanWatcher::new(
-                controller,
+                controller.with_log_source("watch"),
                 Duration::from_millis(debounce_ms),
                 Duration::from_millis(poll_ms),
             );
@@ -334,17 +422,20 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), AsusFanEr
                 ok: true,
                 action: "watch",
                 status: "stopped",
-            })
+            })?;
+            Ok(())
         }
         Commands::CheckUpdate => {
             let res = check_latest_release(APP_VERSION)?;
-            print_json(&res)
+            print_json(&res)?;
+            Ok(())
         }
         Commands::SelfUpdate => {
             if euid != 0 {
                 return Err(AsusFanError::PrivilegeError(
                     "self-update requires root privileges via sudo".to_string(),
-                ));
+                )
+                .into());
             }
             let user = sudo_user
                 .map(str::trim)
@@ -354,8 +445,31 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), AsusFanEr
                         "self-update requires a valid non-root SUDO_USER".to_string(),
                     )
                 })?;
-            let res = run_self_update_via_installer(APP_VERSION, user)?;
-            print_json(&res)
+            match run_self_update_via_installer(APP_VERSION, user) {
+                Ok(res) => {
+                    if !dry_run && res.status == "updated" {
+                        controller.event_log().append(
+                            LogLevel::Info,
+                            "updater",
+                            "self-update",
+                            format!("Updated from {} to {}", res.updated_from, res.updated_to),
+                        );
+                    }
+                    print_json(&res)?;
+                    Ok(())
+                }
+                Err(err) => {
+                    if !dry_run {
+                        controller.event_log().append(
+                            LogLevel::Error,
+                            "updater",
+                            "self-update",
+                            err.to_string(),
+                        );
+                    }
+                    Err(err.into())
+                }
+            }
         }
     }
 }
@@ -381,10 +495,11 @@ where
 
     match execute(cli, euid, sudo_user) {
         Ok(()) => 0,
-        Err(err) => {
+        Err(CliError::Core(err)) => {
             let (kind, code) = error_kind_and_code(&err);
             emit_error_json(kind, err.to_string(), code)
         }
+        Err(CliError::InvalidArguments(msg)) => emit_error_json("InvalidArguments", msg, 2),
     }
 }
 

@@ -5,7 +5,7 @@ Wants=tuned.service power-profiles-daemon.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/asusfanctl sync
+ExecStart=/usr/local/bin/asusfanctl sync --source boot
 RemainAfterExit=yes
 
 [Install]

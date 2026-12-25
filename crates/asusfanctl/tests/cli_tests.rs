@@ -118,6 +118,24 @@ fn run_ctl(sysfs: &FakeSysfs, args: &[&str]) -> Output {
     cmd.args(args).output().expect("execute asusfanctl")
 }
 
+fn run_ctl_with_stdin(sysfs: &FakeSysfs, args: &[&str], stdin_bytes: &[u8]) -> Output {
+    use std::io::Write;
+
+    let mut cmd = Command::new(bin_path());
+    sysfs.apply_env(&mut cmd);
+    let mut child = cmd
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn asusfanctl");
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(stdin_bytes);
+    }
+    child.wait_with_output().expect("wait asusfanctl")
+}
+
 fn parse_json_stdout(output: &Output) -> Value {
     assert!(
         output.status.success(),
@@ -397,4 +415,192 @@ fn cli_watch_exits_cleanly_on_sigterm() {
         "watch should exit 0 on SIGTERM, got {:?}",
         status.code()
     );
+}
+
+#[test]
+fn cli_save_profile_valid_and_error_contracts() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let _ = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "setup"]));
+
+    // Valid user1 curve (strictly above factory)
+    let valid_payload = serde_json::json!({
+        "pwm1": SAMPLE_CURVE_1
+            .iter()
+            .map(|(t, p)| [*t, (p + 10).min(255)])
+            .collect::<Vec<_>>(),
+        "pwm2": SAMPLE_CURVE_2
+            .iter()
+            .map(|(t, p)| [*t, (p + 10).min(255)])
+            .collect::<Vec<_>>(),
+    });
+    let valid_bytes = serde_json::to_vec(&valid_payload).unwrap();
+    let ok_out = run_ctl_with_stdin(
+        &sysfs,
+        &["--state-dir", &state_arg, "save-profile", "user1"],
+        &valid_bytes,
+    );
+    let ok_json = parse_json_stdout(&ok_out);
+    assert_eq!(ok_json["ok"], Value::Bool(true));
+    assert_eq!(ok_json["action"], Value::String("save-profile".to_string()));
+    assert_eq!(
+        ok_json["effective_profile"],
+        Value::String("user1".to_string())
+    );
+
+    // Built-in profile rejected with exit 2 InvalidMode
+    let builtin_out = run_ctl_with_stdin(
+        &sysfs,
+        &["--state-dir", &state_arg, "save-profile", "balanced"],
+        &valid_bytes,
+    );
+    assert_eq!(builtin_out.status.code(), Some(2));
+    let builtin_err: Value = serde_json::from_slice(&builtin_out.stderr).unwrap();
+    assert_eq!(builtin_err["ok"], Value::Bool(false));
+    assert_eq!(
+        builtin_err["error"],
+        Value::String("InvalidMode".to_string())
+    );
+
+    // Malformed JSON rejected with exit 2 InvalidArguments
+    let bad_json_out = run_ctl_with_stdin(
+        &sysfs,
+        &["--state-dir", &state_arg, "save-profile", "user1"],
+        b"{not valid json",
+    );
+    assert_eq!(bad_json_out.status.code(), Some(2));
+    let bad_json_err: Value = serde_json::from_slice(&bad_json_out.stderr).unwrap();
+    assert_eq!(bad_json_err["ok"], Value::Bool(false));
+    assert_eq!(
+        bad_json_err["error"],
+        Value::String("InvalidArguments".to_string())
+    );
+
+    // Oversize stdin (> 65_536 bytes) rejected with exit 2 InvalidArguments
+    let oversize = vec![b' '; 65_537];
+    let oversize_out = run_ctl_with_stdin(
+        &sysfs,
+        &["--state-dir", &state_arg, "save-profile", "user1"],
+        &oversize,
+    );
+    assert_eq!(oversize_out.status.code(), Some(2));
+    let oversize_err: Value = serde_json::from_slice(&oversize_out.stderr).unwrap();
+    assert_eq!(oversize_err["ok"], Value::Bool(false));
+    assert_eq!(
+        oversize_err["error"],
+        Value::String("InvalidArguments".to_string())
+    );
+
+    // Valid JSON 1 PWM below factory rejected with exit 1 InvalidCurve + Error log entry
+    let profiles_before = fs::read_to_string(sysfs.state_dir.join("profiles.json")).unwrap();
+    let hwmon_before = fs::read_to_string(sysfs.hw_curve.join("pwm1_auto_point1_pwm")).unwrap();
+    let mut below_pwm1 = SAMPLE_CURVE_1;
+    below_pwm1[0].1 -= 1;
+    let below_payload = serde_json::json!({
+        "pwm1": below_pwm1.iter().map(|(t, p)| [*t, *p]).collect::<Vec<_>>(),
+        "pwm2": SAMPLE_CURVE_2.iter().map(|(t, p)| [*t, *p]).collect::<Vec<_>>(),
+    });
+    let below_out = run_ctl_with_stdin(
+        &sysfs,
+        &["--state-dir", &state_arg, "save-profile", "user1"],
+        &serde_json::to_vec(&below_payload).unwrap(),
+    );
+    assert_eq!(below_out.status.code(), Some(1));
+    let below_err: Value = serde_json::from_slice(&below_out.stderr).unwrap();
+    assert_eq!(below_err["ok"], Value::Bool(false));
+    assert_eq!(
+        below_err["error"],
+        Value::String("InvalidCurve".to_string())
+    );
+
+    let profiles_after = fs::read_to_string(sysfs.state_dir.join("profiles.json")).unwrap();
+    let hwmon_after = fs::read_to_string(sysfs.hw_curve.join("pwm1_auto_point1_pwm")).unwrap();
+    assert_eq!(profiles_after, profiles_before);
+    assert_eq!(hwmon_after, hwmon_before);
+
+    let events_raw = fs::read_to_string(sysfs.state_dir.join("events.log")).unwrap();
+    let has_error = events_raw.lines().any(|line| {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        entry["level"] == "error" && entry["action"] == "save-profile"
+    });
+    assert!(has_error, "expected error event in log:\n{events_raw}");
+}
+
+#[test]
+fn cli_sync_source_and_logs_command() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let _ = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "setup"]));
+
+    let sync_boot = parse_json_stdout(&run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "sync", "--source", "boot"],
+    ));
+    assert_eq!(sync_boot["ok"], Value::Bool(true));
+    assert_eq!(sync_boot["status"], Value::String("applied".to_string()));
+
+    let bogus_out = run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "sync", "--source", "bogus"],
+    );
+    assert_eq!(bogus_out.status.code(), Some(2));
+    let bogus_err: Value = serde_json::from_slice(&bogus_out.stderr).unwrap();
+    assert_eq!(bogus_err["ok"], Value::Bool(false));
+    assert_eq!(
+        bogus_err["error"],
+        Value::String("InvalidArguments".to_string())
+    );
+
+    let logs_json = parse_json_stdout(&run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "logs", "--limit", "5"],
+    ));
+    assert_eq!(logs_json["ok"], Value::Bool(true));
+    let entries = logs_json["entries"]
+        .as_array()
+        .expect("entries must be an array");
+    assert!(entries.len() >= 2 && entries.len() <= 5);
+    assert_eq!(entries[0]["source"], Value::String("boot".to_string()));
+    assert_eq!(entries[0]["action"], Value::String("sync".to_string()));
+    assert_eq!(entries[1]["action"], Value::String("setup".to_string()));
+}
+
+#[test]
+fn cli_set_mode_user1_and_user2_roundtrip() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let _ = parse_json_stdout(&run_ctl(&sysfs, &["--state-dir", &state_arg, "setup"]));
+
+    for mode in ["user1", "user2"] {
+        let res = parse_json_stdout(&run_ctl(
+            &sysfs,
+            &["--state-dir", &state_arg, "set-mode", mode],
+        ));
+        assert_eq!(res["ok"], Value::Bool(true));
+        assert_eq!(res["mode"], Value::String(mode.to_string()));
+        assert_eq!(res["effective_profile"], Value::String(mode.to_string()));
+    }
+
+    let status = parse_json_stdout(&run_ctl(
+        &sysfs,
+        &["--state-dir", &state_arg, "status", "--with-curves"],
+    ));
+    assert_eq!(status["user_mode"], Value::String("user2".to_string()));
+    assert_eq!(
+        status["effective_profile"],
+        Value::String("user2".to_string())
+    );
+    for profile in [
+        "factory",
+        "quiet",
+        "balanced",
+        "performance",
+        "user1",
+        "user2",
+    ] {
+        assert!(
+            status["curves"][profile]["pwm1"].is_array(),
+            "missing profile {profile} in status --with-curves"
+        );
+    }
 }
