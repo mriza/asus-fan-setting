@@ -303,7 +303,7 @@ impl DBusMenuIface {
         self.icon_theme_path.clone()
     }
 
-    #[zbus(name = "GetLayout")]
+    #[zbus(name = "GetLayout", out_args("revision", "layout"))]
     fn get_layout(
         &self,
         parent_id: i32,
@@ -365,10 +365,19 @@ impl DBusMenuIface {
 
     #[zbus(name = "EventGroup")]
     fn event_group(&self, events: Vec<MenuEventTuple>) -> Vec<i32> {
+        let mut unknown_ids = Vec::new();
         for (id, event_id, _data, _timestamp) in events {
-            self.handle_event(id, &event_id);
+            let known = {
+                let guard = self.shared.lock().unwrap_or_else(|err| err.into_inner());
+                id == 0 || guard.menu_items.iter().any(|e| menu_entry_id(e) == id)
+            };
+            if known {
+                self.handle_event(id, &event_id);
+            } else {
+                unknown_ids.push(id);
+            }
         }
-        Vec::new()
+        unknown_ids
     }
 
     #[zbus(name = "AboutToShow")]
@@ -376,7 +385,7 @@ impl DBusMenuIface {
         false
     }
 
-    #[zbus(name = "AboutToShowGroup")]
+    #[zbus(name = "AboutToShowGroup", out_args("updatesNeeded", "idErrors"))]
     fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
         (Vec::new(), Vec::new())
     }
@@ -390,7 +399,13 @@ impl DBusMenuIface {
 }
 
 fn owned_value(value: Value<'_>) -> OwnedValue {
-    OwnedValue::try_from(value).unwrap_or_else(|_| OwnedValue::from(false))
+    match OwnedValue::try_from(value) {
+        Ok(owned) => owned,
+        Err(err) => {
+            debug_assert!(false, "failed to convert zvariant Value: {err}");
+            OwnedValue::from(false)
+        }
+    }
 }
 
 fn root_menu_props() -> MenuProps {
@@ -755,9 +770,13 @@ fn run_tray_thread(
         let deadline = Instant::now() + MINIMIZED_WATCHER_WAIT;
         while Instant::now() < deadline {
             thread::sleep(MINIMIZED_WATCHER_POLL);
-            if block_on(watcher_has_owner(&conn)) && block_on(register_status_notifier_item(&conn))
-            {
-                available_at_start = true;
+            if Instant::now() >= deadline {
+                break;
+            }
+            if block_on(watcher_has_owner(&conn)) && Instant::now() < deadline {
+                if block_on(register_status_notifier_item(&conn)) {
+                    available_at_start = true;
+                }
                 break;
             }
         }

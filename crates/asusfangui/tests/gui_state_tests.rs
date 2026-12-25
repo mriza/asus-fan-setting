@@ -296,6 +296,11 @@ fn update_modal_three_button_transitions() {
     assert_eq!(next, UpdateModalState::Hidden);
     assert_eq!(action, UpdateAction::None);
 
+    // Checking + OpenAndCheck -> no-op.
+    let (next, action) = UpdateModalState::Checking.transition(UpdateEvent::OpenAndCheck);
+    assert_eq!(next, UpdateModalState::Checking);
+    assert_eq!(action, UpdateAction::None);
+
     // UpToDate / Ahead / Error ignore ConfirmUpdate and re-check on OpenAndCheck.
     let non_updatable = [
         UpdateModalState::UpToDate {
@@ -1064,7 +1069,7 @@ fn tray_model_tooltip_menu_argb32_and_close_guard() {
         uninit,
         TraySnapshot {
             busy: true,
-            ..active
+            ..active.clone()
         },
     ] {
         let disabled_items = build_tray_menu_items(&snap);
@@ -1093,6 +1098,57 @@ fn tray_model_tooltip_menu_argb32_and_close_guard() {
     assert_eq!(argb, vec![0x44, 0x11, 0x22, 0x33, 0xdd, 0xaa, 0xbb, 0xcc]);
     assert!(decode_png_to_argb32(b"not-a-png").is_err());
 
+    // Verify RGB, Grayscale, and GrayscaleAlpha PNG variants decode to ARGB32.
+    let encode_png = |color: png::ColorType, data: &[u8]| -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, 1, 1);
+            enc.set_color(color);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .expect("write png header")
+                .write_image_data(data)
+                .expect("write png data");
+        }
+        out
+    };
+    let rgb_png = encode_png(png::ColorType::Rgb, &[0x10, 0x20, 0x30]);
+    assert_eq!(
+        decode_png_to_argb32(&rgb_png).expect("decode rgb"),
+        (1, 1, vec![0xff, 0x10, 0x20, 0x30])
+    );
+    let gray_png = encode_png(png::ColorType::Grayscale, &[0x7a]);
+    assert_eq!(
+        decode_png_to_argb32(&gray_png).expect("decode gray"),
+        (1, 1, vec![0xff, 0x7a, 0x7a, 0x7a])
+    );
+    let gray_alpha_png = encode_png(png::ColorType::GrayscaleAlpha, &[0x55, 0x99]);
+    assert_eq!(
+        decode_png_to_argb32(&gray_alpha_png).expect("decode gray+alpha"),
+        (1, 1, vec![0x99, 0x55, 0x55, 0x55])
+    );
+
+    // Auto mode tooltip includes effective profile, and only 'auto' is checked in menu.
+    let auto_snap = TraySnapshot {
+        user_mode: Some("auto".to_string()),
+        effective_profile: Some("quiet".to_string()),
+        ..active
+    };
+    let auto_tip = format_tray_tooltip(&auto_snap);
+    assert!(auto_tip.contains("Auto (Quiet)"), "got: {auto_tip}");
+    let auto_checked: Vec<String> = build_tray_menu_items(&auto_snap)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            TrayMenuEntry::Action {
+                checked: Some(true),
+                command: TrayCommand::SelectMode(mode),
+                ..
+            } => Some(mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(auto_checked, vec!["auto".to_string()]);
+
     // Close guard truth table.
     assert!(should_minimize_on_close(true, true));
     assert!(!should_minimize_on_close(true, false));
@@ -1112,6 +1168,15 @@ fn autostart_render_and_atomic_sync_lifecycle() {
         desktop.contains("Icon=/home/u/.local/share/icons/hicolor/128x128/apps/asusfangui.png\n")
     );
     assert!(desktop.contains("X-GNOME-Autostart-enabled=true\n"));
+
+    let spaced = render_autostart_desktop(
+        &PathBuf::from("/home/my user/bin/asus%fan\"app"),
+        &icon_path,
+    );
+    assert!(
+        spaced.contains("Exec=\"/home/my user/bin/asus%%fan\\\"app\" --minimized\n"),
+        "unexpected Exec line: {spaced}"
+    );
 
     let tmp = TempTestDir::new("autostart");
     let autostart_path = tmp.path().join("autostart").join("asusfangui.desktop");

@@ -202,38 +202,29 @@ fn persist_start_minimized(
     exec_path: Option<&Path>,
     icon_path: Option<&Path>,
 ) -> (bool, String) {
-    let mut errors = Vec::new();
-
-    match settings_path {
-        Some(path) => {
-            if let Err(err) = save_settings(path, settings) {
-                errors.push(format!("Failed to save settings.json: {err}"));
-            }
-        }
-        None => errors.push("Could not resolve settings.json path.".to_string()),
+    let Some(auto_path) = autostart_path else {
+        return (
+            true,
+            "Could not resolve autostart directory path.".to_string(),
+        );
+    };
+    if settings.start_minimized && exec_path.is_none() {
+        return (
+            true,
+            "Could not resolve asusfangui executable path for autostart.".to_string(),
+        );
+    }
+    let exec = exec_path.unwrap_or_else(|| Path::new("asusfangui"));
+    let icon = icon_path.unwrap_or_else(|| Path::new("asusfangui"));
+    if let Err(err) = sync_autostart_file(auto_path, settings.start_minimized, exec, icon) {
+        return (true, format!("Failed to update autostart entry: {err}"));
     }
 
-    match autostart_path {
-        Some(auto_path) => {
-            if settings.start_minimized && exec_path.is_none() {
-                errors.push(
-                    "Could not resolve asusfangui executable path for autostart.".to_string(),
-                );
-            } else {
-                let exec = exec_path.unwrap_or_else(|| Path::new("asusfangui"));
-                let icon = icon_path.unwrap_or_else(|| Path::new("asusfangui"));
-                if let Err(err) =
-                    sync_autostart_file(auto_path, settings.start_minimized, exec, icon)
-                {
-                    errors.push(format!("Failed to update autostart entry: {err}"));
-                }
-            }
-        }
-        None => errors.push("Could not resolve autostart directory path.".to_string()),
-    }
-
-    if !errors.is_empty() {
-        return (true, errors.join(" "));
+    let Some(path) = settings_path else {
+        return (true, "Could not resolve settings.json path.".to_string());
+    };
+    if let Err(err) = save_settings(path, settings) {
+        return (true, format!("Failed to save settings.json: {err}"));
     }
 
     let msg = if settings.start_minimized {
@@ -593,41 +584,54 @@ impl SettingsView {
     }
 
     fn toggle_minimize_to_tray(&mut self, cx: &mut Context<Self>) {
-        let (settings_path, settings) = self.app.update(cx, |app, cx| {
+        let (settings_path, next, settings) = {
+            let app = self.app.read(cx);
             let next = !app.minimize_to_tray;
-            app.set_minimize_to_tray(next);
-            cx.notify();
-            (app.settings_path.clone(), current_gui_settings(app))
-        });
+            let mut settings = current_gui_settings(app);
+            settings.minimize_to_tray = next;
+            (app.settings_path.clone(), next, settings)
+        };
 
-        self.tray_save_status = Some(persist_minimize_to_tray(
-            settings_path.as_deref(),
-            &settings,
-        ));
+        let result = persist_minimize_to_tray(settings_path.as_deref(), &settings);
+        if !result.0 || settings_path.is_none() {
+            self.app.update(cx, |app, cx| {
+                app.set_minimize_to_tray(next);
+                cx.notify();
+            });
+        }
+        self.tray_save_status = Some(result);
         cx.notify();
     }
 
     fn toggle_start_minimized(&mut self, cx: &mut Context<Self>) {
-        let (settings_path, settings) = self.app.update(cx, |app, cx| {
+        let (settings_path, next, settings) = {
+            let app = self.app.read(cx);
             let next = !app.start_minimized;
-            app.set_start_minimized(next);
-            cx.notify();
-            (app.settings_path.clone(), current_gui_settings(app))
-        });
+            let mut settings = current_gui_settings(app);
+            settings.start_minimized = next;
+            (app.settings_path.clone(), next, settings)
+        };
 
         let autostart_path = resolve_autostart_path();
         let exec_path = installed_gui_path()
             .filter(|p| p.is_file())
             .or_else(|| env::current_exe().ok());
-        let icon_path = installed_icon_path();
+        let icon_path = installed_icon_path().filter(|p| p.is_file());
 
-        self.tray_save_status = Some(persist_start_minimized(
+        let result = persist_start_minimized(
             settings_path.as_deref(),
             &settings,
             autostart_path.as_deref(),
             exec_path.as_deref(),
             icon_path.as_deref(),
-        ));
+        );
+        if !result.0 {
+            self.app.update(cx, |app, cx| {
+                app.set_start_minimized(next);
+                cx.notify();
+            });
+        }
+        self.tray_save_status = Some(result);
         cx.notify();
     }
 
@@ -2501,6 +2505,7 @@ mod tests {
             Some(&icon_path),
         );
         assert!(no_auto_err);
+        assert!(!load_settings(&settings_path).start_minimized);
 
         let (no_exec_err, _) = persist_start_minimized(
             Some(&settings_path),
@@ -2510,5 +2515,6 @@ mod tests {
             Some(&icon_path),
         );
         assert!(no_exec_err);
+        assert!(!load_settings(&settings_path).start_minimized);
     }
 }

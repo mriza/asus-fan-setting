@@ -15,7 +15,7 @@ fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         cx.bind_keys([KeyBinding::new("escape", CloseWindow, None)]);
 
-        let app_entity = cx.new(|cx| FanSwitcherApp::new(cx.focus_handle(), cx));
+        let app_entity = cx.new(FanSwitcherApp::new);
         let initial_snapshot = app_entity.read(cx).build_tray_snapshot();
         let icon_png = load_app_icon_bytes();
         let icon_theme_path = installed_icon_path().and_then(|p| p.parent().map(Into::into));

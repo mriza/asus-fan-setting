@@ -19,8 +19,8 @@ use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use asus_fan_core::updater::{check_latest_release, SelfUpdateResult};
 use asus_fan_core::APP_VERSION;
 use gpui::{
-    px, size, AppContext, Bounds, Context, FocusHandle, Image, ImageFormat, TitlebarOptions,
-    WindowBounds, WindowHandle, WindowOptions,
+    px, size, AppContext, Bounds, Context, Image, ImageFormat, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 
 use crate::logs_model::{latest_alert_level, LogFilter};
@@ -439,7 +439,6 @@ pub struct FanSwitcherApp {
     pub confirm_reset_open: bool,
     pub update_modal: UpdateModalState,
     pub app_icon: Arc<Image>,
-    pub focus_handle: FocusHandle,
     pub poll_interval_secs: Arc<AtomicU64>,
     pub settings_path: Option<PathBuf>,
     pub events_log_path: PathBuf,
@@ -469,7 +468,7 @@ impl Drop for FanSwitcherApp {
 }
 
 impl FanSwitcherApp {
-    pub fn new(focus_handle: FocusHandle, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let controller = create_controller();
         let initial_status = controller.status(true);
         let (mode_choice, manual_profile) =
@@ -596,7 +595,6 @@ impl FanSwitcherApp {
             confirm_reset_open: false,
             update_modal: UpdateModalState::Hidden,
             app_icon,
-            focus_handle,
             poll_interval_secs,
             settings_path,
             events_log_path,
@@ -1159,6 +1157,7 @@ impl FanSwitcherApp {
                             "Setup complete. Factory Default and custom profiles are ready."
                                 .to_string(),
                         ));
+                        this.push_tray_snapshot();
                         this.refresh_status(cx);
                     }
                     Err(err) => {
@@ -1213,6 +1212,7 @@ impl FanSwitcherApp {
                             false,
                             format!("Mode '{applied_mode}' applied successfully."),
                         ));
+                        this.push_tray_snapshot();
                         this.refresh_status(cx);
                     }
                     Err(err) => {
@@ -1278,6 +1278,7 @@ impl FanSwitcherApp {
                             false,
                             "Reset complete. Fan curves restored to Factory Default.".to_string(),
                         ));
+                        this.push_tray_snapshot();
                         this.refresh_status(cx);
                     }
                     Err(err) => {
@@ -1430,10 +1431,6 @@ impl FanSwitcherApp {
 
     pub fn confirm_update(&mut self, cx: &mut Context<Self>) {
         self.dispatch_update_event(UpdateEvent::ConfirmUpdate, cx);
-    }
-
-    pub fn retry_update_check(&mut self, cx: &mut Context<Self>) {
-        self.dispatch_update_event(UpdateEvent::Retry, cx);
     }
 
     pub fn close_update_modal(&mut self, cx: &mut Context<Self>) {

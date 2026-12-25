@@ -922,12 +922,6 @@ impl Render for FanSwitcherApp {
 
         div()
             .relative()
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                if this.handle_escape(cx) {
-                    window.remove_window();
-                }
-            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close_menus(cx)),
@@ -961,39 +955,43 @@ impl Render for FanSwitcherApp {
                                 .child("Choose a fan mode and click Apply:"),
                         )
                         .child(self.render_mode_radios(cx))
-                    })
-                    .when_some(self.feedback.as_ref(), |el, (is_err, msg)| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(if *is_err { TEXT_ERROR } else { TEXT_SUCCESS }))
-                                .child(msg.clone()),
-                        )
                     }),
             )
             .child(
                 div()
                     .flex()
-                    .justify_end()
+                    .items_center()
+                    .justify_between()
                     .gap_2()
-                    .when(initialized, |row| {
-                        row.child(
-                            button_primary("btn-apply", "Apply", can_apply).when(
-                                can_apply,
-                                |btn| {
-                                    btn.on_click(
-                                        cx.listener(|this, _, _, cx| this.apply_choice(cx)),
-                                    )
-                                },
-                            ),
-                        )
-                    })
+                    .child(div().flex_1().min_w_0().when_some(
+                        self.feedback.as_ref(),
+                        |el, (is_err, msg)| {
+                            el.text_xs()
+                                .text_color(rgb(if *is_err { TEXT_ERROR } else { TEXT_SUCCESS }))
+                                .child(msg.clone())
+                        },
+                    ))
                     .child(
-                        button_secondary("btn-close", "Close", true).on_click(cx.listener(
-                            |_, _, window, _| {
-                                window.remove_window();
-                            },
-                        )),
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .when(initialized, |row| {
+                                row.child(button_primary("btn-apply", "Apply", can_apply).when(
+                                    can_apply,
+                                    |btn| {
+                                        btn.on_click(
+                                            cx.listener(|this, _, _, cx| this.apply_choice(cx)),
+                                        )
+                                    },
+                                ))
+                            })
+                            .child(button_secondary("btn-close", "Close", true).on_click(
+                                cx.listener(|_, _, window, _| {
+                                    window.remove_window();
+                                }),
+                            )),
                     ),
             )
             .when(self.tools_menu_open, |el| {

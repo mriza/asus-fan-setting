@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `main.rs` to use `QuitMode::Explicit` with a persistent `Entity<FanSwitcherApp>` and thin `MainWindowView` wrapper so the app stays alive across hide/show cycles and releases `io.github.mriza.AsusFanSwitcher` via `tray.shutdown()` before `spawn_detached_self()` during in-app updates.
 - **System Tray & Startup settings and optional XDG autostart:**
   - Added backward-compatible defaulted `minimize_to_tray` (`true`) and `start_minimized` (`false`) fields to `GuiSettings` (`settings.json` files from `v0.5.0` migrate seamlessly).
-  - Added `"System Tray & Startup"` card in `Settings → General` with controls for minimize-to-tray, start minimized, and optional autostart (`crates/asusfangui/src/autostart.rs` atomically writes/removes `~/.config/autostart/asusfangui.desktop` with `--minimized`).
+  - Added `"System Tray & Startup"` card in `Settings → General` with 2 toggles for minimize-to-tray on close and start minimized on login (XDG autostart) (`crates/asusfangui/src/autostart.rs` atomically writes/removes `~/.config/autostart/asusfangui.desktop` with `--minimized`).
   - Updated `uninstall.sh` to remove `${TARGET_HOME}/.config/autostart/asusfangui.desktop`.
 
 ### Changed
