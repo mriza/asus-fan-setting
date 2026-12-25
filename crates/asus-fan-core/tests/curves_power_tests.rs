@@ -506,8 +506,9 @@ fn read_system_power_mode_precedence_and_read_only() {
     fs::write(&sysfs_file, "power-saver\n").unwrap();
     let before_meta = fs::metadata(&sysfs_file).unwrap().modified().unwrap();
 
+    let sysfs_slice = std::slice::from_ref(&sysfs_file);
     // Sysfs candidate file
-    let (mode, src) = read_system_power_mode(&HashMap::new(), Some(&[sysfs_file.clone()]));
+    let (mode, src) = read_system_power_mode(&HashMap::new(), Some(sysfs_slice));
     assert_eq!(mode, "quiet");
     assert_eq!(src, sysfs_file.display().to_string());
     assert_eq!(fs::read_to_string(&sysfs_file).unwrap(), "power-saver\n");
@@ -523,14 +524,14 @@ fn read_system_power_mode_precedence_and_read_only() {
         "ASUS_FAN_PLATFORM_PROFILE_FILE".to_string(),
         override_file.display().to_string(),
     )]);
-    let (mode_file, src_file) = read_system_power_mode(&env_file, Some(&[sysfs_file.clone()]));
+    let (mode_file, src_file) = read_system_power_mode(&env_file, Some(sysfs_slice));
     assert_eq!(mode_file, "performance");
     assert_eq!(src_file, override_file.display().to_string());
 
     // ASUS_FAN_POWER_MODE takes highest precedence
     let mut env_both = env_file;
     env_both.insert("ASUS_FAN_POWER_MODE".to_string(), "balanced".to_string());
-    let (mode_env, src_env) = read_system_power_mode(&env_both, Some(&[sysfs_file]));
+    let (mode_env, src_env) = read_system_power_mode(&env_both, Some(sysfs_slice));
     assert_eq!(mode_env, "balanced");
     assert_eq!(src_env, "env:ASUS_FAN_POWER_MODE");
 }

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use asus_fan_core::error::AsusFanError;
@@ -285,9 +286,7 @@ fn write_channel_curve_writes_all_16_points_before_enable() {
 
     let write_res = write_channel_curve(&dev, "pwm1", &target, 1, false);
     // Restore permissions so TempDir cleans up cleanly.
-    let mut restore_perms = fs::metadata(&enable_path).unwrap().permissions();
-    restore_perms.set_readonly(false);
-    fs::set_permissions(&enable_path, restore_perms).unwrap();
+    fs::set_permissions(&enable_path, fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(write_res.is_err());
     // All 16 point files must already reflect the new target curve.
@@ -331,9 +330,7 @@ fn reset_channel_to_factory_buffer_writes_3() {
     fs::set_permissions(&pwm2_enable, perms).unwrap();
 
     let res = reset_channel_to_factory_buffer(&dev, "pwm2", false);
-    let mut restore_perms = fs::metadata(&pwm2_enable).unwrap().permissions();
-    restore_perms.set_readonly(false);
-    fs::set_permissions(&pwm2_enable, restore_perms).unwrap();
+    fs::set_permissions(&pwm2_enable, fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(matches!(res, Err(AsusFanError::FactoryResetRefused(_))));
 }
