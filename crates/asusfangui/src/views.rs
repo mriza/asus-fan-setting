@@ -1,5 +1,6 @@
-//! GPUI views for the main switcher window, curve preview table, and confirmation modals.
+//! GPUI views for the compact main switcher window and confirmation modals.
 
+use asus_fan_core::event_log::LogLevel;
 use asus_fan_core::power_mode::display_power_mode_label;
 use asus_fan_core::APP_VERSION;
 use gpui::{
@@ -7,7 +8,10 @@ use gpui::{
     MouseButton, Window,
 };
 
-use crate::app::{build_curve_preview_rows, format_gpu_temp, FanSwitcherApp, MODE_OPTIONS};
+use crate::app::{
+    format_gpu_temp, manual_profile_label, FanSwitcherApp, MainModeChoice, MANUAL_PROFILE_OPTIONS,
+};
+use crate::logs_model::{latest_alert_level, LogFilter};
 use crate::update_modal::{
     truncate_release_notes, UpdateModalState, MAX_RELEASE_NOTES_CHARS, RESTART_WARNING_COPY,
 };
@@ -15,27 +19,43 @@ use crate::update_modal::{
 actions!(asusfangui, [CloseWindow]);
 
 // Neutral dark slate palette legible across both dark and light desktop environments.
-const BG_ROOT: u32 = 0x181a1f;
-const BG_CARD: u32 = 0x22262e;
-const BG_CARD_ALT: u32 = 0x1d2027;
-const BG_MENU: u32 = 0x252a34;
-const BG_HOVER: u32 = 0x2e3440;
-const BG_BTN_SECONDARY: u32 = 0x2c313c;
-const BG_BTN_PRIMARY: u32 = 0x2563eb;
-const BG_BTN_PRIMARY_HOVER: u32 = 0x3b82f6;
-const BG_BTN_DANGER: u32 = 0xb91c1c;
-const BG_BTN_DANGER_HOVER: u32 = 0xdc2626;
-const BG_WARN_BOX: u32 = 0x2f2515;
-const BORDER_SUBTLE: u32 = 0x323846;
-const BORDER_WARN: u32 = 0x92621a;
-const TEXT_PRIMARY: u32 = 0xf3f4f6;
-const TEXT_SECONDARY: u32 = 0xc5cad3;
-const TEXT_MUTED: u32 = 0x8e96a4;
-const TEXT_ACCENT: u32 = 0x60a5fa;
-const TEXT_WARN: u32 = 0xfbbf24;
-const TEXT_SUCCESS: u32 = 0x4ade80;
-const TEXT_ERROR: u32 = 0xf87171;
+pub(crate) const BG_ROOT: u32 = 0x181a1f;
+pub(crate) const BG_CARD: u32 = 0x22262e;
+pub(crate) const BG_CARD_ALT: u32 = 0x1d2027;
+pub(crate) const BG_MENU: u32 = 0x252a34;
+pub(crate) const BG_HOVER: u32 = 0x2e3440;
+pub(crate) const BG_BTN_SECONDARY: u32 = 0x2c313c;
+pub(crate) const BG_BTN_PRIMARY: u32 = 0x2563eb;
+pub(crate) const BG_BTN_PRIMARY_HOVER: u32 = 0x3b82f6;
+pub(crate) const BG_BTN_DANGER: u32 = 0xb91c1c;
+pub(crate) const BG_BTN_DANGER_HOVER: u32 = 0xdc2626;
+pub(crate) const BG_WARN_BOX: u32 = 0x2f2515;
+pub(crate) const BG_ERROR_ROW: u32 = 0x331b1e;
+pub(crate) const BORDER_SUBTLE: u32 = 0x323846;
+pub(crate) const BORDER_WARN: u32 = 0x92621a;
+pub(crate) const BORDER_ERROR: u32 = 0xb91c1c;
+pub(crate) const TEXT_PRIMARY: u32 = 0xf3f4f6;
+pub(crate) const TEXT_SECONDARY: u32 = 0xc5cad3;
+pub(crate) const TEXT_MUTED: u32 = 0x8e96a4;
+pub(crate) const TEXT_ACCENT: u32 = 0x60a5fa;
+pub(crate) const TEXT_WARN: u32 = 0xfbbf24;
+pub(crate) const TEXT_SUCCESS: u32 = 0x4ade80;
+pub(crate) const TEXT_ERROR: u32 = 0xf87171;
 const OVERLAY_SCRIM: u32 = 0x000000b8;
+
+const MAIN_MODE_RADIOS: [(MainModeChoice, &str, &str); 3] = [
+    (
+        MainModeChoice::Factory,
+        "radio-factory",
+        "Factory Default — Original hardware fan curve",
+    ),
+    (
+        MainModeChoice::Auto,
+        "radio-auto",
+        "Auto — Follow system Power Mode",
+    ),
+    (MainModeChoice::Manual, "radio-manual", "Manual — Fixed profile"),
+];
 
 fn format_rpm(value: Option<i32>) -> String {
     match value {
@@ -44,7 +64,7 @@ fn format_rpm(value: Option<i32>) -> String {
     }
 }
 
-fn button_primary(
+pub(crate) fn button_primary(
     id: &'static str,
     label: &'static str,
     enabled: bool,
@@ -69,7 +89,7 @@ fn button_primary(
     el
 }
 
-fn button_secondary(
+pub(crate) fn button_secondary(
     id: &'static str,
     label: &'static str,
     enabled: bool,
@@ -183,6 +203,30 @@ impl FanSwitcherApp {
             })
             .child(
                 div()
+                    .id("menu-settings")
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings_window(cx)))
+                    .child("Settings…"),
+            )
+            .child(
+                div()
+                    .id("menu-view-logs")
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_logs_window(None, cx)))
+                    .child("View Logs…"),
+            )
+            .child(
+                div()
                     .id("menu-refresh")
                     .px_3()
                     .py_1()
@@ -226,7 +270,60 @@ impl FanSwitcherApp {
             })
     }
 
-    fn render_telemetry_card(&self) -> impl IntoElement {
+    fn render_manual_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut menu = div()
+            .id("manual-profile-dropdown")
+            .absolute()
+            .left(px(90.0))
+            .bottom(px(58.0))
+            .w(px(210.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_MENU))
+            .shadow_lg()
+            .py_1()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+
+        for (id, label) in MANUAL_PROFILE_OPTIONS {
+            let selected = self.manual_profile == id;
+            menu = menu.child(
+                div()
+                    .id(format!("manual-opt-{id}"))
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .bg(rgb(if selected { BG_HOVER } else { BG_MENU }))
+                    .text_color(rgb(if selected {
+                        TEXT_ACCENT
+                    } else {
+                        TEXT_PRIMARY
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_manual_profile(id, cx);
+                    }))
+                    .child(label)
+                    .when(selected, |el| el.child("✓")),
+            );
+        }
+        menu
+    }
+
+    fn render_telemetry_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let hwmon_line = match &self.status.hwmon_path {
             Some(path) => format!("hwmon: {path}"),
             None => format!(
@@ -257,6 +354,8 @@ impl FanSwitcherApp {
             gpu_line.push_str(&format!("  |  Mid: {mid} RPM"));
         }
 
+        let alert = latest_alert_level(&self.log_entries);
+
         div()
             .flex()
             .flex_col()
@@ -280,10 +379,53 @@ impl FanSwitcherApp {
             )
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child(active_curve_line),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(active_curve_line),
+                    )
+                    .when_some(alert, |row, level| {
+                        let (label, fg, bg, border) = match level {
+                            LogLevel::Warn => (
+                                "⚠ Warning · View Logs",
+                                TEXT_WARN,
+                                BG_WARN_BOX,
+                                BORDER_WARN,
+                            ),
+                            LogLevel::Error => (
+                                "⚠ Error · View Logs",
+                                TEXT_ERROR,
+                                BG_ERROR_ROW,
+                                BORDER_ERROR,
+                            ),
+                            LogLevel::Info => unreachable!(),
+                        };
+                        row.child(
+                            div()
+                                .id("telemetry-alert-badge")
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(border))
+                                .bg(rgb(bg))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(fg))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.85))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_logs_window(Some(LogFilter::WarningsAndErrors), cx);
+                                }))
+                                .child(label),
+                        )
+                    }),
             )
             .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
             .child(
@@ -313,7 +455,7 @@ impl FanSwitcherApp {
             .bg(rgb(BG_CARD))
             .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(
                 "Fan profiles are not set up yet. Click 'Setup Fan Profiles' to capture \
-                         factory values and generate Quiet, Balanced, and Performance curves.",
+                 factory values and generate Quiet, Balanced, and Performance curves.",
             ))
             .child(div().flex().justify_start().child(
                 button_primary("btn-setup", "Setup Fan Profiles", enabled).when(enabled, |el| {
@@ -324,9 +466,8 @@ impl FanSwitcherApp {
 
     fn render_mode_radios(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut container = div().flex().flex_col().gap_1();
-        for (mode_id, label) in MODE_OPTIONS {
-            let selected = self.selected_mode == mode_id;
-            let row_id = format!("radio-{mode_id}");
+        for (choice, row_id, label) in MAIN_MODE_RADIOS {
+            let selected = self.mode_choice == choice;
             container = container.child(
                 div()
                     .id(row_id)
@@ -342,7 +483,7 @@ impl FanSwitcherApp {
                     .border_color(rgb(if selected { BG_BTN_PRIMARY } else { BG_ROOT }))
                     .hover(|s| s.bg(rgb(BG_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_mode(mode_id, cx);
+                        this.select_mode_choice(choice, cx);
                     }))
                     .child(
                         div()
@@ -369,81 +510,65 @@ impl FanSwitcherApp {
                     ),
             );
         }
-        container
-    }
 
-    fn render_curve_table(&self) -> impl IntoElement {
-        let (title, headers, rows) = build_curve_preview_rows(&self.status, &self.selected_mode);
-
-        let mut table = div()
-            .flex()
-            .flex_col()
+        let manual_enabled = self.mode_choice == MainModeChoice::Manual && !self.busy;
+        let selected_label = manual_profile_label(&self.manual_profile);
+        let mut dropdown_btn = div()
+            .id("manual-profile-button")
+            .w(px(210.0))
+            .px_2p5()
+            .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(if self.manual_dropdown_open {
+                TEXT_ACCENT
+            } else {
+                BORDER_SUBTLE
+            }))
             .bg(rgb(BG_CARD))
-            .overflow_hidden();
-
-        if !headers.is_empty() {
-            let mut header_row = div()
-                .flex()
-                .w_full()
-                .bg(rgb(BG_MENU))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE));
-            for h in &headers {
-                header_row = header_row.child(
-                    div()
-                        .flex_1()
-                        .py_1()
-                        .flex()
-                        .justify_center()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child(h.clone()),
-                );
-            }
-            table = table.child(header_row);
-        }
-
-        for (idx, row) in rows.iter().enumerate() {
-            let mut row_el =
-                div()
-                    .flex()
-                    .w_full()
-                    .bg(rgb(if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT }));
-            for (col_idx, cell) in row.iter().enumerate() {
-                row_el = row_el.child(
-                    div()
-                        .flex_1()
-                        .py_1()
-                        .flex()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(rgb(if col_idx == 0 {
-                            TEXT_MUTED
-                        } else {
-                            TEXT_PRIMARY
-                        }))
-                        .child(cell.clone()),
-                );
-            }
-            table = table.child(row_el);
-        }
-
-        div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child(title),
-            )
-            .child(table)
+            .items_center()
+            .justify_between()
+            .text_xs()
+            .text_color(rgb(if manual_enabled {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            }))
+            .child(selected_label)
+            .child("▾");
+
+        if manual_enabled {
+            dropdown_btn = dropdown_btn
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_manual_dropdown(cx)));
+        } else {
+            dropdown_btn = dropdown_btn.opacity(0.45);
+        }
+
+        container.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pl(px(28.0))
+                .pt_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if manual_enabled {
+                            TEXT_SECONDARY
+                        } else {
+                            TEXT_MUTED
+                        }))
+                        .child("Profile:"),
+                )
+                .child(dropdown_btn),
+        )
     }
 
     fn render_reset_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -480,8 +605,8 @@ impl FanSwitcherApp {
                     )
                     .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(
                         "Restore fan curves to Factory Default and remove active \
-                                 configuration? You will need to run Setup again before applying \
-                                 custom profiles.",
+                         configuration? You will need to run Setup again before applying \
+                         custom profiles.",
                     ))
                     .child(
                         div()
@@ -575,7 +700,8 @@ impl FanSwitcherApp {
                             .text_xs()
                             .text_color(rgb(TEXT_SECONDARY))
                             .child(format!(
-                                "Running newer/development version (v{current}; latest release is v{latest})."
+                                "Running newer/development version (v{current}; latest release is \
+                                 v{latest})."
                             )),
                     )
                     .child(
@@ -670,8 +796,8 @@ impl FanSwitcherApp {
                     )
                     .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(
                         "Downloading, verifying SHA-256 checksum, replacing binaries, \
-                                 and restarting asus-fan-watch.service. The app will restart \
-                                 automatically when finished.",
+                         and restarting asus-fan-watch.service. The app will restart \
+                         automatically when finished.",
                     ));
             }
             UpdateModalState::Error { message } => {
@@ -737,7 +863,7 @@ impl Render for FanSwitcherApp {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_tools_menu(cx)),
+                cx.listener(|this, _, _, cx| this.close_menus(cx)),
             )
             .flex()
             .flex_col()
@@ -756,7 +882,7 @@ impl Render for FanSwitcherApp {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(self.render_telemetry_card())
+                    .child(self.render_telemetry_card(cx))
                     .when(!initialized, |el| {
                         el.child(self.render_uninitialized_body(cx))
                     })
@@ -765,10 +891,9 @@ impl Render for FanSwitcherApp {
                             div()
                                 .text_xs()
                                 .text_color(rgb(TEXT_MUTED))
-                                .child("Choose a fan profile and click Apply:"),
+                                .child("Choose a fan mode and click Apply:"),
                         )
                         .child(self.render_mode_radios(cx))
-                        .child(self.render_curve_table())
                     })
                     .when_some(self.feedback.as_ref(), |el, (is_err, msg)| {
                         el.child(
@@ -806,6 +931,9 @@ impl Render for FanSwitcherApp {
             )
             .when(self.tools_menu_open, |el| {
                 el.child(deferred(self.render_tools_dropdown(cx)))
+            })
+            .when(self.manual_dropdown_open, |el| {
+                el.child(deferred(self.render_manual_dropdown(cx)))
             })
             .when(self.confirm_reset_open, |el| {
                 el.child(self.render_reset_modal(cx))

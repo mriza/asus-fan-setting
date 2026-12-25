@@ -9,26 +9,39 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use asus_fan_core::controller::{FanController, StatusPayload};
+use asus_fan_core::event_log::{EventLog, LogEntry, MAX_LOG_ENTRIES};
 use asus_fan_core::power_mode::resolve_target_profile;
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use asus_fan_core::updater::{check_latest_release, SelfUpdateResult};
 use asus_fan_core::APP_VERSION;
-use gpui::{Context, FocusHandle, Image, ImageFormat};
+use gpui::{
+    px, size, AppContext, Bounds, Context, FocusHandle, Image, ImageFormat, TitlebarOptions,
+    WindowBounds, WindowHandle, WindowOptions,
+};
 
+use crate::logs_model::LogFilter;
+use crate::logs_view::LogsView;
 use crate::settings_store::{
     load_settings, resolve_settings_path, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
     MIN_POLL_INTERVAL_SECS,
 };
+use crate::settings_view::SettingsView;
 use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
 
 pub const WINDOW_TITLE: &str = "ASUS Fan Curve Switcher";
 pub const WINDOW_WIDTH_PX: f32 = 500.0;
-pub const WINDOW_MIN_HEIGHT_PX: f32 = 340.0;
-pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 760.0;
+pub const WINDOW_MIN_HEIGHT_PX: f32 = 360.0;
+pub const WINDOW_INITIAL_HEIGHT_PX: f32 = 440.0;
+pub const SETTINGS_WINDOW_TITLE: &str = "Settings — ASUS Fan Curve Switcher";
+pub const SETTINGS_WINDOW_WIDTH_PX: f32 = 660.0;
+pub const SETTINGS_WINDOW_HEIGHT_PX: f32 = 600.0;
+pub const LOGS_WINDOW_TITLE: &str = "Logs — ASUS Fan Curve Switcher";
+pub const LOGS_WINDOW_WIDTH_PX: f32 = 640.0;
+pub const LOGS_WINDOW_HEIGHT_PX: f32 = 480.0;
 const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
 const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
@@ -387,7 +400,7 @@ fn create_controller() -> FanController {
     FanController::new(StateStore::new(state_dir), false)
 }
 
-fn format_command_error(prefix: &str, raw: &str) -> String {
+pub(crate) fn format_command_error(prefix: &str, raw: &str) -> String {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
         if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
             return format!("{prefix}: {msg}");
@@ -396,10 +409,17 @@ fn format_command_error(prefix: &str, raw: &str) -> String {
     format!("{prefix}: {raw}")
 }
 
+struct PollMessage {
+    status: StatusPayload,
+    log_entries: Option<Vec<LogEntry>>,
+}
+
 /// Main GPUI view state for the ASUS Fan Curve Switcher window.
 pub struct FanSwitcherApp {
     pub status: StatusPayload,
-    pub selected_mode: String,
+    pub mode_choice: MainModeChoice,
+    pub manual_profile: String,
+    pub manual_dropdown_open: bool,
     pub feedback: Option<(bool, String)>,
     pub busy: bool,
     pub tools_menu_open: bool,
@@ -408,6 +428,14 @@ pub struct FanSwitcherApp {
     pub app_icon: Arc<Image>,
     pub focus_handle: FocusHandle,
     pub poll_interval_secs: Arc<AtomicU64>,
+    pub settings_path: Option<PathBuf>,
+    pub events_log_path: PathBuf,
+    pub event_log: EventLog,
+    pub log_entries: Vec<LogEntry>,
+    pub settings_window: Option<WindowHandle<SettingsView>>,
+    pub logs_window: Option<WindowHandle<LogsView>>,
+    settings_opening: bool,
+    logs_opening: bool,
     stop_poll: Arc<AtomicBool>,
     _poll_thread: Option<JoinHandle<()>>,
 }
@@ -422,12 +450,18 @@ impl FanSwitcherApp {
     pub fn new(focus_handle: FocusHandle, cx: &mut Context<Self>) -> Self {
         let controller = create_controller();
         let initial_status = controller.status(true);
-        let initial_mode = initial_status
-            .user_mode
-            .clone()
-            .unwrap_or_else(|| "factory".to_string());
-        let initial_poll_secs = resolve_settings_path()
-            .map(|path| load_settings(&path).poll_interval_secs)
+        let (mode_choice, manual_profile) =
+            split_user_mode(initial_status.user_mode.as_deref(), "balanced");
+
+        let event_log = controller.event_log().clone();
+        let events_log_path = event_log.log_file();
+        let initial_stamp: Option<(SystemTime, u64)> = event_log.file_stamp();
+        let initial_logs = event_log.read_recent(MAX_LOG_ENTRIES);
+
+        let settings_path = resolve_settings_path();
+        let initial_poll_secs = settings_path
+            .as_ref()
+            .map(|path| load_settings(path).poll_interval_secs)
             .unwrap_or(DEFAULT_POLL_INTERVAL_SECS)
             .clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS);
         let poll_interval_secs = Arc::new(AtomicU64::new(initial_poll_secs));
@@ -435,12 +469,14 @@ impl FanSwitcherApp {
 
         let stop_poll = Arc::new(AtomicBool::new(false));
         let stop_for_thread = Arc::clone(&stop_poll);
-        let (tx, rx) = mpsc::channel::<StatusPayload>();
+        let event_log_for_thread = event_log.clone();
+        let (tx, rx) = mpsc::channel::<PollMessage>();
 
         let poll_thread = thread::Builder::new()
             .name("asusfan-telemetry".to_string())
             .spawn(move || {
                 let poller = create_controller();
+                let mut last_stamp = initial_stamp;
                 while !stop_for_thread.load(Ordering::Relaxed) {
                     let mut waited = Duration::ZERO;
                     loop {
@@ -462,7 +498,20 @@ impl FanSwitcherApp {
                         return;
                     }
                     let snapshot = poller.status(false);
-                    if tx.send(snapshot).is_err() {
+                    let stamp = event_log_for_thread.file_stamp();
+                    let log_entries = if stamp != last_stamp {
+                        last_stamp = stamp;
+                        Some(event_log_for_thread.read_recent(MAX_LOG_ENTRIES))
+                    } else {
+                        None
+                    };
+                    if tx
+                        .send(PollMessage {
+                            status: snapshot,
+                            log_entries,
+                        })
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -471,11 +520,17 @@ impl FanSwitcherApp {
 
         cx.spawn(async move |weak, cx| loop {
             cx.background_executor().timer(CHANNEL_CHECK_INTERVAL).await;
-            let mut latest = None;
+            let mut latest_status = None;
+            let mut latest_logs = None;
             let mut disconnected = false;
             loop {
                 match rx.try_recv() {
-                    Ok(payload) => latest = Some(payload),
+                    Ok(msg) => {
+                        latest_status = Some(msg.status);
+                        if msg.log_entries.is_some() {
+                            latest_logs = msg.log_entries;
+                        }
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         disconnected = true;
@@ -483,9 +538,14 @@ impl FanSwitcherApp {
                     }
                 }
             }
-            if let Some(payload) = latest {
+            if latest_status.is_some() || latest_logs.is_some() {
                 let updated = weak.update(cx, |this, cx| {
-                    this.apply_telemetry(payload);
+                    if let Some(payload) = latest_status {
+                        this.apply_telemetry(payload);
+                    }
+                    if let Some(entries) = latest_logs {
+                        this.log_entries = entries;
+                    }
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -502,7 +562,9 @@ impl FanSwitcherApp {
 
         Self {
             status: initial_status,
-            selected_mode: initial_mode,
+            mode_choice,
+            manual_profile,
+            manual_dropdown_open: false,
             feedback: None,
             busy: false,
             tools_menu_open: false,
@@ -511,6 +573,14 @@ impl FanSwitcherApp {
             app_icon,
             focus_handle,
             poll_interval_secs,
+            settings_path,
+            events_log_path,
+            event_log,
+            log_entries: initial_logs,
+            settings_window: None,
+            logs_window: None,
+            settings_opening: false,
+            logs_opening: false,
             stop_poll,
             _poll_thread: poll_thread,
         }
@@ -522,6 +592,147 @@ impl FanSwitcherApp {
             secs.clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS),
             Ordering::Relaxed,
         );
+    }
+
+    /// Re-read the event log directly (lock-free) and notify observers.
+    pub fn refresh_logs(&mut self, cx: &mut Context<Self>) {
+        self.log_entries = self.event_log.read_recent(MAX_LOG_ENTRIES);
+        cx.notify();
+    }
+
+    /// Open the single-instance Settings window, or focus it if already open.
+    pub fn open_settings_window(&mut self, cx: &mut Context<Self>) {
+        self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
+
+        if let Some(handle) = self.settings_window {
+            let focused = handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                })
+                .is_ok();
+            if focused {
+                cx.notify();
+                return;
+            }
+            self.settings_window = None;
+        }
+        if self.settings_opening {
+            cx.notify();
+            return;
+        }
+
+        let app_entity = cx.entity().clone();
+        let initial_status = self.status.clone();
+        let bounds = Bounds::centered(
+            None,
+            size(px(SETTINGS_WINDOW_WIDTH_PX), px(SETTINGS_WINDOW_HEIGHT_PX)),
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(SETTINGS_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            is_resizable: false,
+            window_min_size: Some(size(
+                px(SETTINGS_WINDOW_WIDTH_PX),
+                px(SETTINGS_WINDOW_HEIGHT_PX),
+            )),
+            app_id: Some("asusfangui".to_string()),
+            ..Default::default()
+        };
+
+        self.settings_opening = true;
+        let task = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                focus_handle.focus(window, cx);
+                SettingsView::new(app_entity, initial_status, focus_handle, cx)
+            })
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.settings_opening = false;
+                if let Ok(handle) = result {
+                    this.settings_window = Some(handle);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Open the single-instance Logs window, or focus it (optionally applying a filter).
+    pub fn open_logs_window(&mut self, initial_filter: Option<LogFilter>, cx: &mut Context<Self>) {
+        self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
+        self.log_entries = self.event_log.read_recent(MAX_LOG_ENTRIES);
+
+        if let Some(handle) = self.logs_window {
+            let focused = handle
+                .update(cx, |view, window, cx| {
+                    if let Some(filter) = initial_filter {
+                        view.set_filter(filter, cx);
+                    } else {
+                        cx.notify();
+                    }
+                    window.activate_window();
+                })
+                .is_ok();
+            if focused {
+                cx.notify();
+                return;
+            }
+            self.logs_window = None;
+        }
+        if self.logs_opening {
+            cx.notify();
+            return;
+        }
+
+        let app_entity = cx.entity().clone();
+        let filter = initial_filter.unwrap_or(LogFilter::All);
+        let bounds = Bounds::centered(
+            None,
+            size(px(LOGS_WINDOW_WIDTH_PX), px(LOGS_WINDOW_HEIGHT_PX)),
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(LOGS_WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            is_resizable: true,
+            window_min_size: Some(size(px(LOGS_WINDOW_WIDTH_PX), px(LOGS_WINDOW_HEIGHT_PX))),
+            app_id: Some("asusfangui".to_string()),
+            ..Default::default()
+        };
+
+        self.logs_opening = true;
+        let task = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                focus_handle.focus(window, cx);
+                LogsView::new(app_entity, filter, focus_handle, cx)
+            })
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.logs_opening = false;
+                if let Ok(handle) = result {
+                    this.logs_window = Some(handle);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn apply_telemetry(&mut self, fresh: StatusPayload) {
@@ -542,34 +753,59 @@ impl FanSwitcherApp {
     }
 
     pub fn toggle_tools_menu(&mut self, cx: &mut Context<Self>) {
+        self.manual_dropdown_open = false;
         self.tools_menu_open = !self.tools_menu_open;
         cx.notify();
     }
 
-    pub fn close_tools_menu(&mut self, cx: &mut Context<Self>) {
-        if self.tools_menu_open {
+    pub fn toggle_manual_dropdown(&mut self, cx: &mut Context<Self>) {
+        if self.mode_choice != MainModeChoice::Manual || self.busy {
+            return;
+        }
+        self.tools_menu_open = false;
+        self.manual_dropdown_open = !self.manual_dropdown_open;
+        cx.notify();
+    }
+
+    pub fn close_menus(&mut self, cx: &mut Context<Self>) {
+        if self.tools_menu_open || self.manual_dropdown_open {
             self.tools_menu_open = false;
+            self.manual_dropdown_open = false;
             cx.notify();
         }
     }
 
-    pub fn select_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
-        if self.selected_mode != mode {
-            self.selected_mode = mode.to_string();
+    pub fn select_mode_choice(&mut self, choice: MainModeChoice, cx: &mut Context<Self>) {
+        let changed = self.mode_choice != choice || self.manual_dropdown_open;
+        self.mode_choice = choice;
+        self.manual_dropdown_open = false;
+        if changed {
             cx.notify();
         }
+    }
+
+    pub fn select_manual_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
+        let (_, normalized) = split_user_mode(Some(profile), &self.manual_profile);
+        self.mode_choice = MainModeChoice::Manual;
+        self.manual_profile = normalized;
+        self.manual_dropdown_open = false;
+        cx.notify();
     }
 
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
         self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
         let controller = create_controller();
+        let event_log = self.event_log.clone();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let _ = tx.send(controller.status(true));
+            let status = controller.status(true);
+            let logs = event_log.read_recent(MAX_LOG_ENTRIES);
+            let _ = tx.send((status, logs));
         });
 
         cx.spawn(async move |weak, cx| {
-            let payload = loop {
+            let (payload, logs) = loop {
                 match rx.try_recv() {
                     Ok(p) => break p,
                     Err(mpsc::TryRecvError::Empty) => {
@@ -581,11 +817,12 @@ impl FanSwitcherApp {
                 }
             };
             let _ = weak.update(cx, |this, cx| {
-                this.selected_mode = payload
-                    .user_mode
-                    .clone()
-                    .unwrap_or_else(|| "factory".to_string());
+                let (choice, manual) =
+                    split_user_mode(payload.user_mode.as_deref(), &this.manual_profile);
+                this.mode_choice = choice;
+                this.manual_profile = manual;
                 this.status = payload;
+                this.log_entries = logs;
                 cx.notify();
             });
         })
@@ -599,6 +836,7 @@ impl FanSwitcherApp {
         }
         self.busy = true;
         self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
         self.feedback = Some((false, "Setting up profiles…".to_string()));
         cx.notify();
 
@@ -632,7 +870,7 @@ impl FanSwitcherApp {
                     }
                     Err(err) => {
                         this.feedback = Some((true, format_command_error("Setup failed", &err)));
-                        cx.notify();
+                        this.refresh_logs(cx);
                     }
                 }
             });
@@ -644,18 +882,19 @@ impl FanSwitcherApp {
         if self.busy {
             return;
         }
-        let mode = self.selected_mode.clone();
+        let mode = effective_cli_mode(self.mode_choice, &self.manual_profile);
         self.busy = true;
         self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
         self.feedback = Some((false, format!("Applying mode '{mode}'…")));
         cx.notify();
 
+        let applied_mode = mode.clone();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let _ = tx.send(run_privileged_cmd(&["set-mode", &mode]));
         });
 
-        let applied_mode = self.selected_mode.clone();
         cx.spawn(async move |weak, cx| {
             let result = loop {
                 match rx.try_recv() {
@@ -680,7 +919,7 @@ impl FanSwitcherApp {
                     }
                     Err(err) => {
                         this.feedback = Some((true, format_command_error("Apply failed", &err)));
-                        cx.notify();
+                        this.refresh_logs(cx);
                     }
                 }
             });
@@ -693,6 +932,7 @@ impl FanSwitcherApp {
             return;
         }
         self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
         self.confirm_reset_open = true;
         cx.notify();
     }
@@ -867,6 +1107,7 @@ impl FanSwitcherApp {
 
     pub fn open_update_check(&mut self, cx: &mut Context<Self>) {
         self.tools_menu_open = false;
+        self.manual_dropdown_open = false;
         self.dispatch_update_event(UpdateEvent::OpenAndCheck, cx);
     }
 
@@ -884,8 +1125,9 @@ impl FanSwitcherApp {
 
     /// Close overlays first on `Esc`; returns `true` if the window itself should close.
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.tools_menu_open {
+        if self.tools_menu_open || self.manual_dropdown_open {
             self.tools_menu_open = false;
+            self.manual_dropdown_open = false;
             cx.notify();
             return false;
         }

@@ -11,7 +11,8 @@ use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
 use asusfangui::app::{
     build_curve_preview_rows, build_privileged_cmd, build_privileged_cmd_with_override,
     channel_header, effective_cli_mode, format_gpu_temp, manual_profile_label, split_user_mode,
-    MainModeChoice, MANUAL_PROFILE_OPTIONS, MODE_OPTIONS, WINDOW_INITIAL_HEIGHT_PX,
+    MainModeChoice, LOGS_WINDOW_HEIGHT_PX, LOGS_WINDOW_WIDTH_PX, MANUAL_PROFILE_OPTIONS,
+    MODE_OPTIONS, SETTINGS_WINDOW_HEIGHT_PX, SETTINGS_WINDOW_WIDTH_PX, WINDOW_INITIAL_HEIGHT_PX,
     WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
 };
 use asusfangui::curve_editor::CurveEditorDraft;
@@ -265,7 +266,12 @@ fn update_modal_state_never_starts_update_before_confirm() {
 #[test]
 fn window_dimensions_fit_initialized_view() {
     assert_eq!(WINDOW_WIDTH_PX, 500.0);
-    const { assert!(WINDOW_INITIAL_HEIGHT_PX >= 720.0) };
+    assert_eq!(WINDOW_INITIAL_HEIGHT_PX, 440.0);
+    assert_eq!(WINDOW_MIN_HEIGHT_PX, 360.0);
+    assert_eq!(SETTINGS_WINDOW_WIDTH_PX, 660.0);
+    assert_eq!(SETTINGS_WINDOW_HEIGHT_PX, 600.0);
+    assert_eq!(LOGS_WINDOW_WIDTH_PX, 640.0);
+    assert_eq!(LOGS_WINDOW_HEIGHT_PX, 480.0);
     const { assert!(WINDOW_INITIAL_HEIGHT_PX >= WINDOW_MIN_HEIGHT_PX) };
 }
 
