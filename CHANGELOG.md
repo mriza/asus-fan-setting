@@ -5,6 +5,29 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **Interactive 2D vector curve canvas (`Settings → Fan Curves`, Approach A):**
+  - Replaced the static 8-row curve table with a ROG-Control-Center-style interactive `gpui::canvas` plot showing the shaded forbidden **Factory Default** safety floor, reference overlays, and draggable control points (`curve_canvas.rs` + `CurveEditorDraft::set_point_clamped`).
+  - Added a 1-row precision fine-tune bar directly beneath the canvas for exact temperature and fan speed percentage adjustments (monotonic and factory-floor clamped; no Graph/Table toggle).
+- **Validated JSON export/import for `User 1` and `User 2`:**
+  - Added `ExportedProfile` schema (`asus-fan-setting-profile`, version `1`, `MAX_IMPORT_FILE_BYTES = 65_536`) in `asus-fan-core::curves` with strict format/version, channel matching, monotonicity, and interpolated factory-floor validation (`serialize_profile_export`, `parse_and_validate_profile_import`).
+  - Added **Import…** and **Export…** buttons in `Settings → Fan Curves`. Imports load strictly into the editable draft (never auto-applied to `/var/lib/asus-fan-ctl` or `hwmon` until **Save** is clicked) and guard against stale state or factory-curve changes while the dialog is open.
+- **Logs polish & `clear-logs` CLI subcommand:**
+  - Formatted event timestamps in local time (`format_timestamp_local` / `format_timestamp_with_offset`).
+  - Added **Copy** (formatted clipboard export of filtered entries) and **Clear** (in-window confirmation dialog backed by `asusfanctl clear-logs` and `EventLog::clear()`).
+  - Added `/usr/local/bin/asusfanctl clear-logs` as the **17th** fixed wildcard-free entry in `/etc/sudoers.d/asusfanctl`.
+- **Read-only background watcher status badge:**
+  - Added `ServiceState`, `parse_systemd_active_state`, and `read_watch_service_state` in `asus-fan-core::watcher`, surfaced as a read-only `Active`/`Inactive`/`Failed`/`Unknown` badge for `asus-fan-watch.service` in `Settings → General`.
+- **`EventLog` UTF-8 self-healing:**
+  - `EventLog::read_recent` skips corrupt non-UTF-8 lines while returning valid surrounding entries, and `EventLog::try_append` heals non-UTF-8 corruption cleanly on the next write. `Clear` remains enabled whenever `events.log` is non-empty on disk.
+
+### Changed
+- `SettingsView` now clears/reloads its `CurveEditorDraft` automatically when `initialized` changes or the `Factory Default` curve fingerprint changes, and distinguishes `saved_and_applied` vs. `saved` feedback after saving custom profiles.
+- Fixed `asusfanctl --dry-run self-update` to short-circuit with `status: "dry_run"` right after privilege validation without touching the network, running `install.sh`, or writing to `events.log`.
+- Extended `100x` verification (`check_properties.rs` asserts `parse_and_validate_profile_import` rejects curves below the factory floor; `mutate.rs` bumps temp workspace to `0.5.0`, adds `curve_canvas.rs` to `GUI_WAIVER_FILES`, adds `import-floor-validation-bypassed` mutation — 13 total mutations, `survived=0`).
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

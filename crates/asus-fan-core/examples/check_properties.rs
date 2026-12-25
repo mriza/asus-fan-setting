@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use asus_fan_core::controller::FanController;
 use asus_fan_core::curves::{
-    generate_custom_profiles, interpolate_pwm, pct_to_pwm, validate_curve,
-    validate_curve_above_factory,
+    generate_custom_profiles, interpolate_pwm, parse_and_validate_profile_import, pct_to_pwm,
+    serialize_profile_export, validate_curve, validate_curve_above_factory,
 };
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::event_log::{EventLog, LogLevel, MAX_LOG_ENTRIES};
@@ -424,6 +424,30 @@ fn check_domain_and_curve_invariants(failures: &mut BTreeMap<&'static str, Vec<S
             "core-invariants",
             "validate_curve_above_factory accepted curve 1 PWM below factory floor".to_string(),
         );
+    }
+
+    // JSON profile import floor validation (rejects 1 PWM below factory floor)
+    let import_channels = vec!["pwm1".to_string()];
+    let factory_map = BTreeMap::from([("pwm1".to_string(), factory_ref.clone())]);
+    let below_factory_map = BTreeMap::from([("pwm1".to_string(), below_factory.clone())]);
+    match serialize_profile_export("user1", &import_channels, &below_factory_map) {
+        Ok(json_bytes) => {
+            if parse_and_validate_profile_import(&json_bytes, &import_channels, &factory_map)
+                .is_ok()
+            {
+                push_failure(
+                    failures,
+                    "core-invariants",
+                    "parse_and_validate_profile_import accepted curve 1 PWM below factory floor"
+                        .to_string(),
+                );
+            }
+        }
+        Err(err) => push_failure(
+            failures,
+            "core-invariants",
+            format!("serialize_profile_export failed for below-factory monotonic curve: {err}"),
+        ),
     }
 
     // EventLog cap and dry_run write suppression check

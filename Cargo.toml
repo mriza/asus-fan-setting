@@ -3,6 +3,6 @@ resolver = "2"
 members = ["crates/asus-fan-core", "crates/asusfanctl", "crates/asusfangui"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"

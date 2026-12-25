@@ -34,14 +34,14 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
    - **Manual** (`quiet`, `balanced`, `performance`, `user1`, `user2`) — selects a fixed fan curve profile from the dropdown without changing or forcing the system Power Mode.
 4. **Live CPU & GPU Telemetry, Settings & Logs Windows (`asusfangui`):**
    - Main window (`500×440`) reads CPU temperature (`k10temp`/`coretemp`/`acpitz`), iGPU temperature (`amdgpu`/`i915`/`xe`), and all detected fan RPM sensors directly from sysfs. Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when `suspended` on battery so it never wakes the discrete GPU.
-   - Single-instance **Settings** window (`660×600`) provides **General** polling interval configuration (default **2 s**, presets `1`, `2`, `3`, `5`, `10` s, clamped `1..=30` s, live reload without restart, saved to `~/.config/asusfangui/settings.json`) and a **Fan Curves** tab for previewing all profiles and editing/saving `User 1` and `User 2` with strict factory-floor validation.
-   - Single-instance **Logs** window (`640×480`) displays the bounded persistent backend event log (`events.log`, newest first, up to **300** entries) with level/source filtering.
+   - Single-instance **Settings** window (`660×600`) provides **General** polling interval configuration (default **2 s**, presets `1`, `2`, `3`, `5`, `10` s, clamped `1..=30` s, live reload without restart, saved to `~/.config/asusfangui/settings.json`), a read-only **Background Watcher Service** status badge (`asus-fan-watch.service`: `Active`/`Inactive`/`Failed`/`Unknown`), and a **Fan Curves** tab featuring an interactive 2D vector curve canvas (drag points directly, clamped against the shaded forbidden Factory Default floor) plus a 1-row precision fine-tune bar and validated JSON **Import…** / **Export…** for `User 1` and `User 2` (imports stay draft-only until you click **Save**).
+   - Single-instance **Logs** window (`640×480`) displays the bounded persistent backend event log (`events.log`, newest first, up to **300** entries) with local timestamps, level/source filtering, **Copy**, and **Clear** (with in-window confirmation).
 5. **Full Persistence, Event Log & Hardened Headless Privilege Separation:**
    - `asus-fan-boot.service` (reapplies on boot/reboot via `/usr/local/bin/asusfanctl sync --source boot`)
    - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate via `/usr/local/bin/asusfanctl sync --source wake`)
    - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & per-channel `pwm*_enable` drift with a `500 ms` debounce, logging deduplicated errors per failure episode)
-   - Bounded JSONL backend event log (`/var/lib/asus-fan-ctl/events.log`, capped at `300` entries under dedicated `.events.lock`) recording state changes and errors without logging periodic telemetry polls or failing fan operations.
-   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces an explicit `/etc/sudoers.d/asusfanctl` subcommand allowlist (no wildcards or `--state-dir` allowed under `sudo`, including fixed `save-profile user1` and `save-profile user2` entries).
+   - Bounded JSONL backend event log (`/var/lib/asus-fan-ctl/events.log`, capped at `300` entries under dedicated `.events.lock`, with UTF-8 self-healing on read/append) recording state changes and errors without logging periodic telemetry polls or failing fan operations.
+   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces a fixed 17-entry `/etc/sudoers.d/asusfanctl` subcommand allowlist (no wildcards or `--state-dir` allowed under `sudo`, including `save-profile user1`, `save-profile user2`, and `clear-logs`).
 6. **In-App Check for Updates (`Tools → Check for Updates…`):**
    - Checks GitHub Releases via HTTPS (`rustls`) with strict host/redirect validation (`github.com` / `*.githubusercontent.com`), verifies the release's standalone `install.sh` against `SHA256SUMS.txt`, prompts for restart confirmation, and runs `sudo -n /usr/local/bin/asusfanctl self-update` (`install.sh --from-updater`).
 
@@ -85,14 +85,14 @@ less install.sh && chmod +x install.sh && ./install.sh
 curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash
 ```
 
-To install a specific version tag, set `ASUS_FAN_VERSION=v0.4.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
+To install a specific version tag, set `ASUS_FAN_VERSION=v0.5.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
 
 ### Installed File Layout (Root vs. User-Space)
 
 - **Root CLI, Daemon & State:**
   - `/opt/asus-fan-ctl/bin/asusfanctl` (symlinked at `/usr/local/bin/asusfanctl`)
   - `/opt/asus-fan-ctl/systemd/asus-fan-{boot,wake,watch}.service` (symlinked in `/etc/systemd/system/`)
-  - `/etc/sudoers.d/asusfanctl` (explicit subcommand allowlist including `save-profile user1` and `save-profile user2`, validated via `visudo`; `--state-dir` is forbidden under `sudo`)
+  - `/etc/sudoers.d/asusfanctl` (fixed 17-entry subcommand allowlist including `save-profile user1`, `save-profile user2`, and `clear-logs`, validated via `visudo`; `--state-dir` is forbidden under `sudo`)
   - `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json`, `events.log`, `.events.lock`)
 - **User-Space Desktop GUI (`~/.local/` & `~/.config/`):**
   - `~/.local/bin/asusfangui`
@@ -137,6 +137,7 @@ sudo asusfanctl set-mode balanced      # Lock Balanced curve
 sudo asusfanctl set-mode performance   # Lock Performance curve (system Power Mode stays untouched)
 sudo asusfanctl set-mode user1         # Lock custom User 1 curve
 sudo asusfanctl save-profile user1 < profile.json   # Validate (>= factory floor) and save User 1
+sudo asusfanctl clear-logs             # Clear /var/lib/asus-fan-ctl/events.log (authorized sudoers entry)
 sudo asusfanctl sync --source cli     # Reapply current mode and log source label
 sudo asusfanctl check-update           # Query GitHub Releases for a newer version
 sudo asusfanctl self-update            # Download, SHA-256 verify, and install the latest release
@@ -161,6 +162,10 @@ cargo run --quiet -p asus-fan-core --example mutate
 # Verify headless CLI linkage (must report no GPU/GUI/OpenSSL libs)
 ldd target/release/asusfanctl
 ```
+
+## Roadmap
+
+- **Stage 2 (`v0.6.0`):** System Tray icon and quick mode switcher (`asusfangui`).
 
 ## Documentation & Community
 
