@@ -608,6 +608,8 @@ impl SettingsView {
             return;
         }
         let status = self.app.read(cx).status.clone();
+        let target_profile = self.selected_profile.clone();
+        let start_fp = factory_curves_fingerprint(&status);
         let (expected_channels, factory_curves) = match extract_factory_channel_curves(&status) {
             Ok(v) => v,
             Err(err) => {
@@ -668,6 +670,22 @@ impl SettingsView {
                         }
                     };
                     let _ = weak.update(cx, |this, cx| {
+                        if this.saving
+                            || !this.last_initialized
+                            || this.selected_profile != target_profile
+                            || this.last_factory_fingerprint != start_fp
+                        {
+                            if this.last_initialized && is_editable_profile(&this.selected_profile)
+                            {
+                                this.curve_save_status = Some((
+                                    true,
+                                    "Import aborted: profile state or Factory Default curve changed."
+                                        .to_string(),
+                                ));
+                            }
+                            cx.notify();
+                            return;
+                        }
                         match import_res {
                             Ok(new_draft) => {
                                 this.draft = Some(new_draft);
