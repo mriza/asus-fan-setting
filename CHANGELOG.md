@@ -5,7 +5,7 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.6.0] - 2026-12-25
+## [0.6.2] - 2026-12-26
 
 ### Added
 - **KDE & GNOME System Tray indicator (`StatusNotifierItem` + `DBusMenu`):**
@@ -26,7 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Opening the modal immediately checks GitHub Releases (`Checking`), showing **`[Check Update]`** (disabled) and **`[Cancel]`** (enabled), guarded by an `update_check_gen` counter so stale responses after canceling cannot overwrite newer state.
   - When an update is `Available`, displays **`[Check Update]`**, **`[Update Now]`**, and **`[Close]`** (all enabled), allowing re-checks directly from `Available`.
   - `UpToDate`, `Ahead`, and `Error` show **`[Check Update]`** and **`[Close]`** without `[Update Now]`; `Updating` shows a non-dismissible progress card.
-- Extended `100x` verification (`mutate.rs` bumps temp workspace to `0.6.0` and adds `autostart.rs`, `tray.rs`, and `tray_model.rs` to `GUI_WAIVER_FILES`; 13 mutations, `survived=0`).
+- Extended `100x` verification (`mutate.rs` bumps temp workspace to `0.6.2` and adds `autostart.rs`, `tray.rs`, and `tray_model.rs` to `GUI_WAIVER_FILES`; 13 mutations, `survived=0`).
+
+### Fixed
+- Pinned main-window feedback notifications in the bottom footer bar alongside `[Apply]` and `[Close]` so success/error messages are never clipped by scrolling.
+- Added immediate `busy = false` tray snapshot sync, safe XDG `Exec=` quoting in autostart entries, atomic autostart-before-settings persistence in `Settings → General`, immediate `"System tray host"` badge updates on watcher/disconnect events, and `DBusMenu` `out_args`/`EventGroup` error-ID polish.
 
 ## [0.5.0] - 2026-12-25
 

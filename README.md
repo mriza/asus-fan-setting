@@ -93,7 +93,7 @@ less install.sh && chmod +x install.sh && ./install.sh
 curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash
 ```
 
-To install a specific version tag, set `ASUS_FAN_VERSION=v0.6.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
+To install a specific version tag, set `ASUS_FAN_VERSION=v0.6.2`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
 
 ### Installed File Layout (Root vs. User-Space)
 
@@ -177,7 +177,7 @@ ldd target/release/asusfanctl
 
 ## Roadmap
 
-- Both planned Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish) and Stage 2 (`v0.6.0` KDE/GNOME System Tray & 3-button update modal) milestones are now shipped.
+- Both planned Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish) and Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal) milestones are now shipped.
 
 ## Documentation & Community
 
