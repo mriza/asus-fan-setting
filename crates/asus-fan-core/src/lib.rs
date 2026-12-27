@@ -5,6 +5,7 @@ pub mod error;
 pub mod event_log;
 mod fs_util;
 pub mod hwmon;
+pub mod installer;
 pub mod power_mode;
 pub mod sensors;
 pub mod state;
