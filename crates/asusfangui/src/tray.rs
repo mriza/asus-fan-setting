@@ -1,10 +1,9 @@
 //! D-Bus single-instance ownership, StatusNotifierItem (SNI), and DBusMenu tray backend.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use futures_lite::future::block_on;
@@ -12,9 +11,10 @@ use futures_lite::StreamExt;
 use zbus::connection::Builder as ConnectionBuilder;
 use zbus::fdo::{NameOwnerChanged, RequestNameFlags, RequestNameReply};
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::zvariant::ObjectPath;
 use zbus::{interface, Connection, MatchRule, MessageStream};
 
+use crate::tray_menu::{DBusMenuIface, MENU_OBJECT_PATH};
 use crate::tray_model::{
     build_tray_menu_items, decode_png_to_argb32, format_tray_tooltip, TrayCommand, TrayMenuEntry,
     TraySnapshot,
@@ -24,21 +24,19 @@ pub const SINGLE_INSTANCE_BUS_NAME: &str = "io.github.mriza.AsusFanSwitcher";
 pub const SINGLE_INSTANCE_OBJECT_PATH: &str = "/io/github/mriza/AsusFanSwitcher";
 
 const SNI_OBJECT_PATH: &str = "/StatusNotifierItem";
-const MENU_OBJECT_PATH: &str = "/MenuBar";
 const WATCHER_BUS_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_OBJECT_PATH: &str = "/StatusNotifierWatcher";
 const DBUS_BUS_NAME: &str = "org.freedesktop.DBus";
 const DBUS_OBJECT_PATH: &str = "/org/freedesktop/DBus";
 
 const DBUS_METHOD_TIMEOUT: Duration = Duration::from_secs(2);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 const MINIMIZED_WATCHER_WAIT: Duration = Duration::from_secs(5);
 const MINIMIZED_WATCHER_POLL: Duration = Duration::from_millis(250);
 
 type IconPixmap = Vec<(i32, i32, Vec<u8>)>;
 type ToolTipTuple = (String, IconPixmap, String, String);
-type MenuProps = HashMap<String, OwnedValue>;
-type MenuLayoutNode = (i32, MenuProps, Vec<OwnedValue>);
-type MenuEventTuple = (i32, String, OwnedValue, u32);
 
 /// Result of attempting to acquire single-instance ownership and start the tray backend.
 pub enum StartupOutcome {
@@ -58,7 +56,8 @@ pub struct TrayHandle {
 
 struct TrayWorker {
     events_tx: mpsc::Sender<TrayEvent>,
-    thread: JoinHandle<()>,
+    done_rx: mpsc::Receiver<()>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 enum TrayEvent {
@@ -73,10 +72,10 @@ enum InitResult {
     Started { available_at_start: bool },
 }
 
-struct TraySharedState {
+pub(crate) struct TraySharedState {
     tooltip: String,
-    menu_items: Vec<TrayMenuEntry>,
-    revision: u32,
+    pub(crate) menu_items: Vec<TrayMenuEntry>,
+    pub(crate) revision: u32,
 }
 
 impl TraySharedState {
@@ -121,8 +120,11 @@ impl TrayHandle {
             guard.take()
         };
         if let Some(worker) = worker {
+            worker.shutting_down.store(true, Ordering::Release);
             let _ = worker.events_tx.send(TrayEvent::Shutdown);
-            let _ = worker.thread.join();
+            drop(worker.events_tx);
+            // Bound wait so a stalled D-Bus bus cannot hang quit or self-update relaunch.
+            let _ = worker.done_rx.recv_timeout(SHUTDOWN_TIMEOUT);
         }
     }
 }
@@ -252,257 +254,8 @@ impl StatusNotifierItemIface {
     async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-struct DBusMenuIface {
-    shared: Arc<Mutex<TraySharedState>>,
-    icon_theme_path: Vec<String>,
-    cmd_tx: mpsc::Sender<TrayCommand>,
-}
-
-impl DBusMenuIface {
-    fn handle_event(&self, id: i32, event_id: &str) {
-        if event_id != "clicked" {
-            return;
-        }
-        let command = {
-            let guard = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            guard.menu_items.iter().find_map(|entry| match entry {
-                TrayMenuEntry::Action {
-                    id: entry_id,
-                    enabled: true,
-                    command,
-                    ..
-                } if *entry_id == id => Some(command.clone()),
-                _ => None,
-            })
-        };
-        if let Some(cmd) = command {
-            let _ = self.cmd_tx.send(cmd);
-        }
-    }
-}
-
-#[interface(name = "com.canonical.dbusmenu")]
-impl DBusMenuIface {
-    #[zbus(property, name = "Version")]
-    fn version(&self) -> u32 {
-        3
-    }
-
-    #[zbus(property, name = "TextDirection")]
-    fn text_direction(&self) -> String {
-        "ltr".to_string()
-    }
-
-    #[zbus(property, name = "Status")]
-    fn status(&self) -> String {
-        "normal".to_string()
-    }
-
-    #[zbus(property, name = "IconThemePath")]
-    fn icon_theme_path(&self) -> Vec<String> {
-        self.icon_theme_path.clone()
-    }
-
-    #[zbus(name = "GetLayout", out_args("revision", "layout"))]
-    fn get_layout(
-        &self,
-        parent_id: i32,
-        recursion_depth: i32,
-        property_names: Vec<String>,
-    ) -> (u32, MenuLayoutNode) {
-        let guard = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-        let node = build_menu_layout_node(
-            &guard.menu_items,
-            parent_id,
-            recursion_depth,
-            &property_names,
-        );
-        (guard.revision, node)
-    }
-
-    #[zbus(name = "GetGroupProperties")]
-    fn get_group_properties(
-        &self,
-        ids: Vec<i32>,
-        property_names: Vec<String>,
-    ) -> Vec<(i32, MenuProps)> {
-        let guard = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-        let include_all = ids.is_empty();
-        let mut out = Vec::new();
-        if include_all || ids.contains(&0) {
-            out.push((0, filter_props(root_menu_props(), &property_names)));
-        }
-        for entry in &guard.menu_items {
-            let entry_id = menu_entry_id(entry);
-            if include_all || ids.contains(&entry_id) {
-                out.push((entry_id, dbusmenu_entry_props(entry, &property_names)));
-            }
-        }
-        out
-    }
-
-    #[zbus(name = "GetProperty")]
-    fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
-        let guard = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-        let props = if id == 0 {
-            root_menu_props()
-        } else if let Some(entry) = guard.menu_items.iter().find(|e| menu_entry_id(e) == id) {
-            dbusmenu_entry_props(entry, &[])
-        } else {
-            return Err(zbus::fdo::Error::InvalidArgs(format!(
-                "unknown menu item id: {id}"
-            )));
-        };
-        props.get(&name).cloned().ok_or_else(|| {
-            zbus::fdo::Error::InvalidArgs(format!("unknown menu property '{name}' for item {id}"))
-        })
-    }
-
-    #[zbus(name = "Event")]
-    fn event(&self, id: i32, event_id: String, _data: OwnedValue, _timestamp: u32) {
-        self.handle_event(id, &event_id);
-    }
-
-    #[zbus(name = "EventGroup")]
-    fn event_group(&self, events: Vec<MenuEventTuple>) -> Vec<i32> {
-        let mut unknown_ids = Vec::new();
-        for (id, event_id, _data, _timestamp) in events {
-            let known = {
-                let guard = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-                id == 0 || guard.menu_items.iter().any(|e| menu_entry_id(e) == id)
-            };
-            if known {
-                self.handle_event(id, &event_id);
-            } else {
-                unknown_ids.push(id);
-            }
-        }
-        unknown_ids
-    }
-
-    #[zbus(name = "AboutToShow")]
-    fn about_to_show(&self, _id: i32) -> bool {
-        false
-    }
-
-    #[zbus(name = "AboutToShowGroup", out_args("updatesNeeded", "idErrors"))]
-    fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
-        (Vec::new(), Vec::new())
-    }
-
-    #[zbus(signal, name = "LayoutUpdated")]
-    async fn layout_updated(
-        emitter: &SignalEmitter<'_>,
-        revision: u32,
-        parent: i32,
-    ) -> zbus::Result<()>;
-}
-
-fn owned_value(value: Value<'_>) -> OwnedValue {
-    match OwnedValue::try_from(value) {
-        Ok(owned) => owned,
-        Err(err) => {
-            debug_assert!(false, "failed to convert zvariant Value: {err}");
-            OwnedValue::from(false)
-        }
-    }
-}
-
-fn root_menu_props() -> MenuProps {
-    let mut props = HashMap::new();
-    props.insert(
-        "children-display".to_string(),
-        owned_value(Value::from("submenu")),
-    );
-    props
-}
-
-fn filter_props(props: MenuProps, property_names: &[String]) -> MenuProps {
-    if property_names.is_empty() {
-        return props;
-    }
-    props
-        .into_iter()
-        .filter(|(k, _)| property_names.iter().any(|wanted| wanted == k))
-        .collect()
-}
-
-fn menu_entry_id(entry: &TrayMenuEntry) -> i32 {
-    match entry {
-        TrayMenuEntry::Label { id, .. }
-        | TrayMenuEntry::Separator { id }
-        | TrayMenuEntry::Action { id, .. } => *id,
-    }
-}
-
-fn dbusmenu_entry_props(entry: &TrayMenuEntry, property_names: &[String]) -> MenuProps {
-    let mut props = HashMap::new();
-    match entry {
-        TrayMenuEntry::Label { text, .. } => {
-            props.insert("label".to_string(), owned_value(Value::from(text.as_str())));
-            props.insert("enabled".to_string(), OwnedValue::from(false));
-            props.insert("visible".to_string(), OwnedValue::from(true));
-        }
-        TrayMenuEntry::Separator { .. } => {
-            props.insert("type".to_string(), owned_value(Value::from("separator")));
-            props.insert("visible".to_string(), OwnedValue::from(true));
-        }
-        TrayMenuEntry::Action {
-            text,
-            enabled,
-            checked,
-            ..
-        } => {
-            props.insert("label".to_string(), owned_value(Value::from(text.as_str())));
-            props.insert("enabled".to_string(), OwnedValue::from(*enabled));
-            props.insert("visible".to_string(), OwnedValue::from(true));
-            if let Some(is_checked) = checked {
-                props.insert("toggle-type".to_string(), owned_value(Value::from("radio")));
-                props.insert(
-                    "toggle-state".to_string(),
-                    OwnedValue::from(if *is_checked { 1i32 } else { 0i32 }),
-                );
-            }
-        }
-    }
-    filter_props(props, property_names)
-}
-
-fn build_menu_layout_node(
-    items: &[TrayMenuEntry],
-    parent_id: i32,
-    recursion_depth: i32,
-    property_names: &[String],
-) -> MenuLayoutNode {
-    if parent_id == 0 {
-        let props = filter_props(root_menu_props(), property_names);
-        let children = if recursion_depth == 0 {
-            Vec::new()
-        } else {
-            items
-                .iter()
-                .map(|entry| {
-                    let node: MenuLayoutNode = (
-                        menu_entry_id(entry),
-                        dbusmenu_entry_props(entry, property_names),
-                        Vec::new(),
-                    );
-                    owned_value(Value::from(node))
-                })
-                .collect()
-        };
-        return (0, props, children);
-    }
-
-    if let Some(entry) = items.iter().find(|e| menu_entry_id(e) == parent_id) {
-        (
-            parent_id,
-            dbusmenu_entry_props(entry, property_names),
-            Vec::new(),
-        )
-    } else {
-        (parent_id, HashMap::new(), Vec::new())
-    }
+fn should_report_watcher_lost(shutting_down: bool) -> bool {
+    !shutting_down
 }
 
 fn decode_icon_pixmap(icon_png: &[u8]) -> IconPixmap {
@@ -518,11 +271,38 @@ fn decode_icon_pixmap(icon_png: &[u8]) -> IconPixmap {
     }
 }
 
-async fn connect_session() -> zbus::Result<Connection> {
+async fn connect_session_with_timeout(timeout: Duration) -> zbus::Result<Connection> {
     ConnectionBuilder::session()?
-        .method_timeout(DBUS_METHOD_TIMEOUT)
+        .method_timeout(timeout)
         .build()
         .await
+}
+
+async fn connect_session() -> zbus::Result<Connection> {
+    connect_session_with_timeout(DBUS_METHOD_TIMEOUT).await
+}
+
+/// Probe for an already-running instance over session D-Bus and ask it to present its window.
+///
+/// Returns `true` only when an existing instance answers `Present`.
+pub fn probe_or_present_existing_instance() -> bool {
+    block_on(async {
+        let Ok(conn) = connect_session_with_timeout(PROBE_TIMEOUT).await else {
+            return false;
+        };
+        let present_ok = conn
+            .call_method(
+                Some(SINGLE_INSTANCE_BUS_NAME),
+                SINGLE_INSTANCE_OBJECT_PATH,
+                Some(SINGLE_INSTANCE_BUS_NAME),
+                "Present",
+                &(),
+            )
+            .await
+            .is_ok();
+        let _ = conn.close().await;
+        present_ok
+    })
 }
 
 async fn watcher_has_owner(conn: &Connection) -> bool {
@@ -596,8 +376,11 @@ pub fn start_tray_or_present(
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
     let (init_tx, init_rx) = mpsc::sync_channel(1);
+    let (done_tx, done_rx) = mpsc::channel();
     let available = Arc::new(AtomicBool::new(false));
+    let shutting_down = Arc::new(AtomicBool::new(false));
     let thread_available = Arc::clone(&available);
+    let thread_shutting_down = Arc::clone(&shutting_down);
     let thread_events_tx = events_tx.clone();
 
     let spawn_result = thread::Builder::new()
@@ -612,8 +395,10 @@ pub fn start_tray_or_present(
                 thread_events_tx,
                 events_rx,
                 thread_available,
+                thread_shutting_down,
                 init_tx,
             );
+            let _ = done_tx.send(());
         });
 
     let thread = match spawn_result {
@@ -644,7 +429,11 @@ pub fn start_tray_or_present(
         Ok(InitResult::Started { available_at_start }) => StartupOutcome::Started {
             tray: TrayHandle {
                 available,
-                worker: Mutex::new(Some(TrayWorker { events_tx, thread })),
+                worker: Mutex::new(Some(TrayWorker {
+                    events_tx,
+                    done_rx,
+                    shutting_down,
+                })),
             },
             commands: cmd_rx,
             available_at_start,
@@ -662,6 +451,7 @@ fn run_tray_thread(
     events_tx: mpsc::Sender<TrayEvent>,
     events_rx: mpsc::Receiver<TrayEvent>,
     available: Arc<AtomicBool>,
+    shutting_down: Arc<AtomicBool>,
     init_tx: mpsc::SyncSender<InitResult>,
 ) {
     let conn = match block_on(connect_session()) {
@@ -773,10 +563,12 @@ fn run_tray_thread(
             if Instant::now() >= deadline {
                 break;
             }
-            if block_on(watcher_has_owner(&conn)) && Instant::now() < deadline {
-                if block_on(register_status_notifier_item(&conn)) {
-                    available_at_start = true;
-                }
+            // Retry transient registration errors until the startup deadline expires.
+            if block_on(watcher_has_owner(&conn))
+                && Instant::now() < deadline
+                && block_on(register_status_notifier_item(&conn))
+            {
+                available_at_start = true;
                 break;
             }
         }
@@ -784,6 +576,7 @@ fn run_tray_thread(
 
     available.store(available_at_start, Ordering::Release);
 
+    let watch_shutting_down = Arc::clone(&shutting_down);
     let watch_thread = watcher_stream.and_then(|mut stream| {
         thread::Builder::new()
             .name("asusfan-tray-watch".to_string())
@@ -812,6 +605,9 @@ fn run_tray_thread(
                         {
                             break;
                         }
+                    }
+                    if should_report_watcher_lost(watch_shutting_down.load(Ordering::Relaxed)) {
+                        let _ = events_tx.send(TrayEvent::WatcherChanged { has_owner: false });
                     }
                 });
             })
@@ -871,6 +667,7 @@ fn run_tray_thread(
         }
     }
 
+    shutting_down.store(true, Ordering::Release);
     available.store(false, Ordering::Release);
     drop(sni_emitter);
     drop(menu_emitter);
@@ -912,60 +709,43 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_bounds_wait_when_worker_is_stalled() {
+        let (events_tx, _events_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let handle = TrayHandle {
+            available: Arc::new(AtomicBool::new(true)),
+            worker: Mutex::new(Some(TrayWorker {
+                events_tx,
+                done_rx,
+                shutting_down: Arc::clone(&shutting_down),
+            })),
+        };
+        let sleeper = thread::spawn(move || {
+            thread::sleep(Duration::from_secs(5));
+            drop(done_tx);
+        });
+        let started = Instant::now();
+        handle.shutdown();
+        let elapsed = started.elapsed();
+        assert!(!handle.is_available());
+        assert!(shutting_down.load(Ordering::Acquire));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "shutdown took too long: {elapsed:?}"
+        );
+        drop(sleeper);
+    }
+
+    #[test]
+    fn watcher_stream_end_emits_unavailable_when_not_shutting_down() {
+        assert!(should_report_watcher_lost(false));
+        assert!(!should_report_watcher_lost(true));
+    }
+
+    #[test]
     fn decode_icon_pixmap_handles_empty_and_invalid_png() {
         assert!(decode_icon_pixmap(&[]).is_empty());
         assert!(decode_icon_pixmap(b"not a png").is_empty());
-    }
-
-    #[test]
-    fn dbusmenu_layout_node_includes_root_and_children() {
-        let items = build_tray_menu_items(&sample_snapshot());
-        let (root_id, root_props, children) = build_menu_layout_node(&items, 0, -1, &[]);
-        assert_eq!(root_id, 0);
-        assert!(root_props.contains_key("children-display"));
-        assert_eq!(children.len(), items.len());
-        assert!(children.iter().all(|child| child
-            .downcast_ref::<zbus::zvariant::Structure<'_>>()
-            .is_ok()));
-
-        let (_, _, shallow_children) = build_menu_layout_node(&items, 0, 0, &[]);
-        assert!(shallow_children.is_empty());
-
-        let (missing_id, missing_props, missing_children) =
-            build_menu_layout_node(&items, 999, -1, &[]);
-        assert_eq!(missing_id, 999);
-        assert!(missing_props.is_empty());
-        assert!(missing_children.is_empty());
-    }
-
-    #[test]
-    fn dbusmenu_entry_props_filter_and_toggle_fields() {
-        let sep = TrayMenuEntry::Separator { id: 2 };
-        let sep_props = dbusmenu_entry_props(&sep, &[]);
-        assert!(sep_props.contains_key("type"));
-
-        let action = TrayMenuEntry::Action {
-            id: 6,
-            text: "Balanced".to_string(),
-            enabled: true,
-            checked: Some(true),
-            command: TrayCommand::SelectMode("balanced".to_string()),
-        };
-        let props =
-            dbusmenu_entry_props(&action, &["label".to_string(), "toggle-state".to_string()]);
-        assert_eq!(props.len(), 2);
-        assert_eq!(
-            props
-                .get("label")
-                .and_then(|v| v.downcast_ref::<&str>().ok()),
-            Some("Balanced")
-        );
-        assert_eq!(
-            props
-                .get("toggle-state")
-                .and_then(|v| v.downcast_ref::<i32>().ok()),
-            Some(1)
-        );
-        assert!(!props.contains_key("toggle-type"));
     }
 }

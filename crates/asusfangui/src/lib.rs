@@ -9,6 +9,7 @@ pub mod settings_store;
 pub mod settings_view;
 pub mod theme;
 pub mod tray;
+mod tray_menu;
 pub mod tray_model;
 pub mod update_modal;
 pub mod views;

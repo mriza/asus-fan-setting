@@ -5,7 +5,7 @@ use gpui::{prelude::*, AnyWindowHandle, App, KeyBinding, QuitMode};
 use gpui_platform::application;
 
 use asusfangui::app::{installed_icon_path, load_app_icon_bytes, FanSwitcherApp};
-use asusfangui::tray::{start_tray_or_present, StartupOutcome};
+use asusfangui::tray::{probe_or_present_existing_instance, start_tray_or_present, StartupOutcome};
 use asusfangui::views::CloseWindow;
 
 fn main() {
@@ -15,10 +15,17 @@ fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         cx.bind_keys([KeyBinding::new("escape", CloseWindow, None)]);
 
+        if probe_or_present_existing_instance() {
+            cx.quit();
+            return;
+        }
+
         let app_entity = cx.new(FanSwitcherApp::new);
         let initial_snapshot = app_entity.read(cx).build_tray_snapshot();
         let icon_png = load_app_icon_bytes();
-        let icon_theme_path = installed_icon_path().and_then(|p| p.parent().map(Into::into));
+        let icon_theme_path = installed_icon_path()
+            .and_then(|p| p.parent().map(Into::into))
+            .filter(|d: &std::path::PathBuf| d.is_dir());
 
         let (tray, commands, available_at_start) =
             match start_tray_or_present(initial_snapshot, icon_png, icon_theme_path, minimized) {
