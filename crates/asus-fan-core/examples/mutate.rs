@@ -17,7 +17,7 @@ resolver = "2"
 members = ["crates/asus-fan-core"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 "#;
@@ -281,6 +281,7 @@ const CORE_ADAPTER_FILES: &[&str] = &[
     "crates/asus-fan-core/src/error.rs",
     "crates/asus-fan-core/src/event_log.rs",
     "crates/asus-fan-core/src/fs_util.rs",
+    "crates/asus-fan-core/src/installer.rs",
     "crates/asus-fan-core/src/lib.rs",
     "crates/asus-fan-core/src/sensors.rs",
     "crates/asus-fan-core/src/watcher.rs",

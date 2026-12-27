@@ -1348,3 +1348,71 @@ fn apply_telemetry_syncs_external_cli_change_without_clobbering_pending_choice()
     assert!(current.curves.is_none());
     assert_eq!(mode_choice, MainModeChoice::Factory);
 }
+
+fn decode_png_rgba8(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path).expect("open png file");
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().expect("read png info");
+    let buf_size = reader
+        .output_buffer_size()
+        .expect("png output buffer size within limits");
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).expect("decode png frame");
+    assert_eq!(info.color_type, png::ColorType::Rgba, "expected RGBA PNG");
+    assert_eq!(info.bit_depth, png::BitDepth::Eight, "expected 8-bit PNG");
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+#[test]
+fn brand_assets_match_asus_corporate_blue_spec() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("repo root");
+    assert!(
+        !root.join("assets/asus-rog.png").exists(),
+        "legacy assets/asus-rog.png must be deleted"
+    );
+
+    let px = |buf: &[u8], w: u32, x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * w + x) * 4) as usize;
+        [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+    };
+
+    let (icon_w, icon_h, icon_px) = decode_png_rgba8(&root.join("assets/asus-icon.png"));
+    assert_eq!((icon_w, icon_h), (128, 128));
+    assert_eq!(
+        px(&icon_px, icon_w, 0, 0)[3],
+        0,
+        "icon corner must be transparent"
+    );
+    assert_eq!(
+        px(&icon_px, icon_w, 12, 64),
+        [0x00, 0x53, 0x9b, 255],
+        "icon squircle edge sample must be solid ASUS Corporate Blue #00539B"
+    );
+
+    let (logo_w, logo_h, logo_px) = decode_png_rgba8(&root.join("assets/asus-logotype.png"));
+    assert_eq!((logo_w, logo_h), (256, 56));
+    assert_eq!(
+        px(&logo_px, logo_w, 0, 0)[3],
+        0,
+        "logotype corner must be transparent"
+    );
+    let mut opaque_count = 0usize;
+    for chunk in logo_px.as_chunks::<4>().0 {
+        if chunk[3] > 0 {
+            opaque_count += 1;
+            assert_eq!(
+                [chunk[0], chunk[1], chunk[2]],
+                [0x00, 0x53, 0x9b],
+                "non-transparent logotype pixel must be RGB #00539B, got {:?}",
+                chunk
+            );
+        }
+    }
+    assert!(opaque_count > 100, "logotype must contain visible pixels");
+}

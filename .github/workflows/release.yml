@@ -78,8 +78,8 @@ jobs:
       - name: Run 100x mutation verification
         run: cargo run --quiet -p asus-fan-core --example mutate
 
-      - name: Check installer and uninstaller shell syntax
-        run: bash -n install.sh uninstall.sh
+      - name: Verify repository contains no shell scripts or Python files
+        run: test -z "$(git ls-files '*.sh' '*.py')"
 
       - name: Build release binaries
         run: cargo build --release --workspace
@@ -109,22 +109,21 @@ jobs:
           cp systemd/asus-fan-watch.service "${STAGE_DIR}/systemd/"
           cp desktop/asusfangui.desktop.in "${STAGE_DIR}/desktop/asusfangui.desktop.in"
           cp assets/asus-icon.png "${STAGE_DIR}/assets/asus-icon.png"
-          cp uninstall.sh "${STAGE_DIR}/uninstall.sh"
           cp LICENSE "${STAGE_DIR}/LICENSE"
           cp README.md "${STAGE_DIR}/README.md"
 
-          chmod 0755 "${STAGE_DIR}/asusfanctl" "${STAGE_DIR}/asusfangui" "${STAGE_DIR}/uninstall.sh"
+          chmod 0755 "${STAGE_DIR}/asusfanctl" "${STAGE_DIR}/asusfangui"
 
           tar -C dist -czf "dist/${TARBALL}" "${STAGE_NAME}"
-          if tar -tzf "dist/${TARBALL}" | grep -Eq '(^|/)install\.sh$'; then
-            echo "ERROR: install.sh must not be packaged inside ${TARBALL}" >&2
+          if tar -tzf "dist/${TARBALL}" | grep -Eq '\.sh$'; then
+            echo "ERROR: shell scripts must not be packaged inside ${TARBALL}" >&2
             exit 1
           fi
 
-          cp install.sh dist/install.sh
-          chmod 0755 dist/install.sh
+          cp target/release/asusfanctl dist/asusfanctl-linux-x86_64
+          chmod 0755 dist/asusfanctl-linux-x86_64
 
-          (cd dist && sha256sum "${TARBALL}" install.sh > SHA256SUMS.txt)
+          (cd dist && sha256sum "${TARBALL}" asusfanctl-linux-x86_64 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -135,5 +134,5 @@ jobs:
           make_latest: ${{ !contains(github.ref_name, '-') }}
           files: |
             dist/asus-fan-setting-${{ github.ref_name }}-linux-x86_64.tar.gz
-            dist/install.sh
+            dist/asusfanctl-linux-x86_64
             dist/SHA256SUMS.txt
