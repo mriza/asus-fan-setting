@@ -24,6 +24,7 @@ pub use crate::backend::{
     installed_gui_path, installed_icon_path, load_app_icon_bytes, run_privileged_cmd,
     run_privileged_cmd_with_stdin,
 };
+use crate::ipc::{HostIpcBridge, HostToUi, InitialView, UiToHost};
 use crate::logs_model::{latest_alert_level, LogFilter};
 use crate::logs_view::LogsView;
 use crate::settings::SettingsView;
@@ -48,6 +49,8 @@ pub const LOGS_WINDOW_HEIGHT_PX: f32 = 480.0;
 const POLL_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const TRAY_COMMAND_INTERVAL: Duration = Duration::from_millis(150);
+const IPC_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const UPDATE_READY_TIMEOUT: Duration = Duration::from_millis(1500);
 const WATCHER_LOST_GRACE: Duration = Duration::from_secs(10);
 
 const BUNDLED_LOGOTYPE_PNG: &[u8] = include_bytes!("../../../assets/asus-logotype.png");
@@ -227,6 +230,8 @@ pub struct FanSwitcherApp {
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
     pub tray: Option<Arc<TrayHandle>>,
+    host_ipc: Option<Arc<HostIpcBridge>>,
+    host_tray_available: bool,
     main_opening: bool,
     settings_opening: bool,
     logs_opening: bool,
@@ -242,6 +247,11 @@ impl Drop for FanSwitcherApp {
     fn drop(&mut self) {
         self.stop_poll.store(true, Ordering::Relaxed);
     }
+}
+
+/// Return `true` only when `self-update` succeeded and actually replaced the binaries.
+pub fn should_send_prepare_for_update(result: &Result<SelfUpdateResult, String>) -> bool {
+    matches!(result, Ok(res) if res.ok && res.status == "updated")
 }
 
 impl FanSwitcherApp {
@@ -395,6 +405,8 @@ impl FanSwitcherApp {
             minimize_to_tray: initial_settings.minimize_to_tray,
             start_minimized: initial_settings.start_minimized,
             tray: None,
+            host_ipc: None,
+            host_tray_available: false,
             main_opening: false,
             settings_opening: false,
             logs_opening: false,
@@ -431,15 +443,107 @@ impl FanSwitcherApp {
 
     /// Return whether a `StatusNotifierWatcher` currently has this tray item registered.
     pub fn tray_available(&self) -> bool {
+        if self.host_ipc.is_some() {
+            return self.host_tray_available;
+        }
         !self.tray_disconnected && self.tray.as_ref().is_some_and(|t| t.is_available())
     }
 
+    fn all_windows_closed(&self) -> bool {
+        self.main_window.is_none() && self.settings_window.is_none() && self.logs_window.is_none()
+    }
+
     fn is_hidden_without_tray(&self) -> bool {
-        !self.quitting
-            && !self.tray_available()
-            && self.main_window.is_none()
-            && self.settings_window.is_none()
-            && self.logs_window.is_none()
+        !self.quitting && !self.tray_available() && self.all_windows_closed()
+    }
+
+    /// Attach the parent Host IPC bridge (GPUI child mode) and poll incoming commands.
+    pub fn attach_host_ipc(&mut self, bridge: Arc<HostIpcBridge>, cx: &mut Context<Self>) {
+        self.host_ipc = Some(Arc::clone(&bridge));
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(IPC_POLL_INTERVAL).await;
+            let mut batch = Vec::new();
+            let mut disconnected = false;
+            loop {
+                match bridge.try_recv() {
+                    Ok(msg) => batch.push(msg),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if batch.is_empty() && !disconnected {
+                continue;
+            }
+            let updated = weak.update(cx, |this, cx| {
+                for msg in batch {
+                    this.handle_host_ipc_message(msg, cx);
+                }
+                if disconnected {
+                    this.host_tray_available = false;
+                    cx.notify();
+                }
+            });
+            if updated.is_err() || disconnected {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Open the initial window requested by `--ui-window=<view>`.
+    pub fn open_initial_view(&mut self, view: InitialView, cx: &mut Context<Self>) {
+        match view {
+            InitialView::Main => self.open_main_window(cx),
+            InitialView::Settings => self.open_settings_window(cx),
+            InitialView::Logs => self.open_logs_window(None, cx),
+            InitialView::Updates => {
+                self.open_main_window(cx);
+                self.open_update_check(cx);
+            }
+        }
+    }
+
+    /// Inform the Host process to reload `settings.json` after a successful save.
+    pub fn notify_host_settings_reloaded(&self) {
+        if let Some(bridge) = &self.host_ipc {
+            let _ = bridge.send(&UiToHost::ReloadSettings);
+        }
+    }
+
+    /// Inform the Host process to refresh its sysfs telemetry and tray snapshot.
+    pub fn notify_host_telemetry_changed(&self) {
+        if let Some(bridge) = &self.host_ipc {
+            let _ = bridge.send(&UiToHost::RefreshTelemetry);
+        }
+    }
+
+    fn handle_host_ipc_message(&mut self, msg: HostToUi, cx: &mut Context<Self>) {
+        match msg {
+            HostToUi::OpenView { view } => self.open_initial_view(view, cx),
+            HostToUi::ToggleMainWindow => {
+                if self.main_window.is_some() && self.tray_available() {
+                    if let Some(handle) = self.main_window.take() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    cx.notify();
+                } else {
+                    self.open_main_window(cx);
+                }
+            }
+            HostToUi::TrayAvailability { available } => {
+                self.host_tray_available = available;
+                cx.notify();
+            }
+            HostToUi::ExternalError { message } => {
+                self.feedback = Some((true, message));
+                self.open_main_window(cx);
+            }
+            HostToUi::UpdateReady => {}
+            HostToUi::Shutdown => self.quit_child_process(false, cx),
+        }
     }
 
     /// Update the in-memory `minimize_to_tray` setting.
@@ -623,8 +727,22 @@ impl FanSwitcherApp {
         cx.notify();
     }
 
+    fn handle_last_child_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.quitting || !self.all_windows_closed() {
+            return;
+        }
+        // In child mode, always exit the GPUI process once the last window closes so GPU/VRAM
+        // is completely released; notify Host to quit only when it should not remain in tray.
+        let notify_host = !self.minimize_to_tray || !self.tray_available();
+        self.quit_child_process(notify_host, cx);
+    }
+
     /// Respond to the main window closing: minimize to tray when permitted, else quit.
     pub fn handle_main_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.host_ipc.is_some() {
+            self.handle_last_child_window_closed(cx);
+            return;
+        }
         if self.quitting || !should_minimize_on_close(self.minimize_to_tray, self.tray_available())
         {
             self.quit_app(cx);
@@ -636,18 +754,27 @@ impl FanSwitcherApp {
     /// Respond to a secondary window closing: reopen the main window if no tray host remains
     /// and no other window is open, preventing an invisible orphan process.
     pub fn handle_secondary_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.host_ipc.is_some() {
+            self.handle_last_child_window_closed(cx);
+            return;
+        }
         if self.is_hidden_without_tray() {
             self.open_main_window(cx);
         }
     }
 
-    /// Cleanly close all windows, shut down the D-Bus tray handle, and quit the app.
-    pub fn quit_app(&mut self, cx: &mut Context<Self>) {
+    fn quit_child_process(&mut self, notify_host: bool, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
         self.quitting = true;
         self.watcher_lost_deadline = None;
+
+        if notify_host {
+            if let Some(bridge) = &self.host_ipc {
+                let _ = bridge.send(&UiToHost::QuitApp);
+            }
+        }
 
         let main_win = self.main_window.take();
         let settings_win = self.settings_window.take();
@@ -666,6 +793,11 @@ impl FanSwitcherApp {
             tray.shutdown();
         }
         cx.quit();
+    }
+
+    /// Cleanly close all windows, shut down the D-Bus tray handle, and quit the app.
+    pub fn quit_app(&mut self, cx: &mut Context<Self>) {
+        self.quit_child_process(true, cx);
     }
 
     /// Update the live telemetry polling interval (clamped to `1..=30` seconds).
@@ -938,6 +1070,7 @@ impl FanSwitcherApp {
                                 .to_string(),
                         ));
                         this.push_tray_snapshot();
+                        this.notify_host_telemetry_changed();
                         this.refresh_status(cx);
                     }
                     Ok(Err(err)) => {
@@ -988,6 +1121,7 @@ impl FanSwitcherApp {
                             format!("Mode '{applied_mode}' applied successfully."),
                         ));
                         this.push_tray_snapshot();
+                        this.notify_host_telemetry_changed();
                         this.refresh_status(cx);
                     }
                     Ok(Err(err)) => {
@@ -1053,6 +1187,7 @@ impl FanSwitcherApp {
                             "Reset complete. Fan curves restored to Factory Default.".to_string(),
                         ));
                         this.push_tray_snapshot();
+                        this.notify_host_telemetry_changed();
                         this.refresh_status(cx);
                     }
                     Ok(Err(err)) => {
@@ -1068,6 +1203,29 @@ impl FanSwitcherApp {
             });
         })
         .detach();
+    }
+
+    fn finish_self_update_relaunch(
+        &mut self,
+        updated_to: &str,
+        child_mode: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = spawn_detached_self() {
+            self.dispatch_update_event(
+                UpdateEvent::UpdateFailed(format!(
+                    "Updated to v{updated_to}, but failed to relaunch automatically: {err}"
+                )),
+                cx,
+            );
+            return;
+        }
+        self.dispatch_update_event(UpdateEvent::UpdateSucceeded, cx);
+        if child_mode {
+            self.quit_child_process(false, cx);
+        } else {
+            self.quit_app(cx);
+        }
     }
 
     fn dispatch_update_event(&mut self, event: UpdateEvent, cx: &mut Context<Self>) {
@@ -1121,32 +1279,52 @@ impl FanSwitcherApp {
                 });
 
                 cx.spawn(async move |weak, cx| {
-                    let task_result =
-                        await_blocking_task(rx, cx.background_executor(), Duration::from_millis(50))
-                            .await;
+                    let task_result = await_blocking_task(
+                        rx,
+                        cx.background_executor(),
+                        Duration::from_millis(50),
+                    )
+                    .await;
                     let _ = weak.update(cx, |this, cx| match task_result {
                         Ok(Ok(stdout)) => {
-                            let parsed = serde_json::from_str::<SelfUpdateResult>(&stdout);
-                            match parsed {
-                                Ok(res) if res.ok && res.status == "updated" => {
-                                    // Release the single-instance D-Bus name before spawning the
-                                    // replacement binary so it does not exit as a duplicate.
-                                    if let Some(tray) = &this.tray {
-                                        tray.shutdown();
-                                    }
-                                    if let Err(err) = spawn_detached_self() {
-                                        this.dispatch_update_event(
-                                            UpdateEvent::UpdateFailed(format!(
-                                                "Updated to v{}, but failed to relaunch automatically: {err}",
-                                                res.updated_to
-                                            )),
-                                            cx,
-                                        );
-                                        return;
-                                    }
-                                    this.dispatch_update_event(UpdateEvent::UpdateSucceeded, cx);
-                                    this.quit_app(cx);
+                            let parsed = serde_json::from_str::<SelfUpdateResult>(&stdout)
+                                .map_err(|err| format!("Invalid self-update response: {err}"));
+                            if should_send_prepare_for_update(&parsed) {
+                                let updated_to = parsed
+                                    .as_ref()
+                                    .map(|r| r.updated_to.clone())
+                                    .unwrap_or_default();
+                                if let Some(bridge) = this.host_ipc.clone() {
+                                    // Notify Host only after self-update has replaced binaries,
+                                    // and wait off the UI thread so Host can release D-Bus first.
+                                    let _ = bridge.send(&UiToHost::PrepareForUpdate);
+                                    let ready_rx = spawn_blocking_task(
+                                        "asusfan-update-ready-wait",
+                                        move || bridge.wait_for_update_ready(UPDATE_READY_TIMEOUT),
+                                    );
+                                    cx.spawn(async move |weak_inner, cx_inner| {
+                                        let _ = await_blocking_task(
+                                            ready_rx,
+                                            cx_inner.background_executor(),
+                                            Duration::from_millis(25),
+                                        )
+                                        .await;
+                                        let _ = weak_inner.update(cx_inner, |this, cx| {
+                                            this.finish_self_update_relaunch(&updated_to, true, cx);
+                                        });
+                                    })
+                                    .detach();
+                                    return;
                                 }
+                                // Release the single-instance D-Bus name before spawning the
+                                // replacement binary so it does not exit as a duplicate.
+                                if let Some(tray) = &this.tray {
+                                    tray.shutdown();
+                                }
+                                this.finish_self_update_relaunch(&updated_to, false, cx);
+                                return;
+                            }
+                            match parsed {
                                 Ok(res) if res.ok && res.status == "up_to_date" => {
                                     this.update_modal = UpdateModalState::UpToDate {
                                         current: res.updated_to,
@@ -1169,13 +1347,8 @@ impl FanSwitcherApp {
                                         cx,
                                     );
                                 }
-                                Err(err) => {
-                                    this.dispatch_update_event(
-                                        UpdateEvent::UpdateFailed(format!(
-                                            "Invalid self-update response: {err}"
-                                        )),
-                                        cx,
-                                    );
+                                Err(msg) => {
+                                    this.dispatch_update_event(UpdateEvent::UpdateFailed(msg), cx);
                                 }
                             }
                         }
@@ -1228,5 +1401,41 @@ impl FanSwitcherApp {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_send_prepare_for_update_only_on_updated_status() {
+        assert!(!should_send_prepare_for_update(&Err(
+            "network failure".to_string()
+        )));
+        assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
+            ok: true,
+            status: "up_to_date".to_string(),
+            updated_from: "0.8.0".to_string(),
+            updated_to: "0.8.0".to_string(),
+        })));
+        assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
+            ok: true,
+            status: "ahead".to_string(),
+            updated_from: "0.9.0".to_string(),
+            updated_to: "0.8.0".to_string(),
+        })));
+        assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
+            ok: false,
+            status: "updated".to_string(),
+            updated_from: "0.7.0".to_string(),
+            updated_to: "0.8.0".to_string(),
+        })));
+        assert!(should_send_prepare_for_update(&Ok(SelfUpdateResult {
+            ok: true,
+            status: "updated".to_string(),
+            updated_from: "0.7.0".to_string(),
+            updated_to: "0.8.0".to_string(),
+        })));
     }
 }

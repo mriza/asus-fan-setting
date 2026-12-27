@@ -431,6 +431,7 @@ impl SettingsView {
                         Ok(msg) => {
                             this.curve_save_status = Some((false, msg));
                             app_entity.update(cx, |app, cx| {
+                                app.notify_host_telemetry_changed();
                                 app.refresh_status(cx);
                             });
                         }

@@ -157,18 +157,24 @@ impl LogsView {
                 await_blocking_task(rx, cx.background_executor(), Duration::from_millis(30)).await;
             let _ = weak.update(cx, |this, cx| {
                 this.clearing = false;
-                match task_result {
+                let cleared = match task_result {
                     Ok(Ok(_)) => {
                         this.status_msg = Some((false, "Event log cleared.".to_string()));
+                        true
                     }
                     Ok(Err(err)) => {
                         this.status_msg = Some((true, format_command_error("Clear failed", &err)));
+                        false
                     }
                     Err(err) => {
                         this.status_msg = Some((true, format!("Clear failed: {err}")));
+                        false
                     }
-                }
+                };
                 app_entity.update(cx, |app, cx| {
+                    if cleared {
+                        app.notify_host_telemetry_changed();
+                    }
                     app.refresh_logs(cx);
                 });
                 cx.notify();

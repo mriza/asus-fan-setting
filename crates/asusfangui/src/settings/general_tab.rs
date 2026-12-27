@@ -281,7 +281,11 @@ impl SettingsView {
             cx.notify();
             (app.settings_path.clone(), current_gui_settings(app))
         });
-        self.theme_save_status = Some(persist_theme_mode(settings_path.as_deref(), &settings));
+        let result = persist_theme_mode(settings_path.as_deref(), &settings);
+        if !result.0 {
+            self.app.read(cx).notify_host_settings_reloaded();
+        }
+        self.theme_save_status = Some(result);
         cx.notify();
     }
 
@@ -312,6 +316,7 @@ impl SettingsView {
 
         match save_settings(&path, &settings) {
             Ok(()) => {
+                self.app.read(cx).notify_host_settings_reloaded();
                 self.poll_save_status = Some((false, format!("Saved — polling every {secs}s.")));
             }
             Err(err) => {
@@ -333,8 +338,12 @@ impl SettingsView {
 
         let result = persist_minimize_to_tray(settings_path.as_deref(), &settings);
         if !result.0 || settings_path.is_none() {
+            let persisted = !result.0;
             self.app.update(cx, |app, cx| {
                 app.set_minimize_to_tray(next);
+                if persisted {
+                    app.notify_host_settings_reloaded();
+                }
                 cx.notify();
             });
         }
@@ -365,6 +374,7 @@ impl SettingsView {
         if !result.0 {
             self.app.update(cx, |app, cx| {
                 app.set_start_minimized(next);
+                app.notify_host_settings_reloaded();
                 cx.notify();
             });
         }
