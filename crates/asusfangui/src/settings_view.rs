@@ -36,7 +36,8 @@ use crate::curve_editor::{
     factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
 };
 use crate::settings_store::{
-    save_settings, GuiSettings, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
+    save_settings, GuiSettings, ThemeMode, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
+    POLL_PRESETS,
 };
 use crate::views::{
     button_primary, button_secondary, CloseWindow, BG_BTN_PRIMARY, BG_CARD, BG_CARD_ALT,
@@ -161,6 +162,7 @@ fn build_poll_interval_settings(
         poll_interval_secs: raw_secs.clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS),
         minimize_to_tray,
         start_minimized,
+        theme: ThemeMode::default(),
     }
 }
 
@@ -2426,6 +2428,7 @@ mod tests {
             poll_interval_secs: 5,
             minimize_to_tray: true,
             start_minimized: true,
+            theme: ThemeMode::default(),
         };
         save_settings(&settings_path, &initial).expect("save initial settings");
 
@@ -2458,6 +2461,7 @@ mod tests {
             poll_interval_secs: 10,
             minimize_to_tray: false,
             start_minimized: true,
+            theme: ThemeMode::default(),
         };
         let (is_err, msg) = persist_start_minimized(
             Some(&settings_path),

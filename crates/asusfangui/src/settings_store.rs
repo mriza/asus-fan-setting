@@ -16,6 +16,16 @@ pub const POLL_PRESETS: [u64; 5] = [1, 2, 3, 5, 10];
 
 const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
+/// User-selected GUI color theme preference persisted in `settings.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 fn default_minimize_to_tray() -> bool {
     true
 }
@@ -29,6 +39,8 @@ pub struct GuiSettings {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub start_minimized: bool,
+    #[serde(default)]
+    pub theme: ThemeMode,
 }
 
 impl Default for GuiSettings {
@@ -38,6 +50,7 @@ impl Default for GuiSettings {
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
             minimize_to_tray: true,
             start_minimized: false,
+            theme: ThemeMode::default(),
         }
     }
 }
@@ -89,6 +102,7 @@ pub fn save_settings(path: &Path, settings: &GuiSettings) -> io::Result<()> {
         poll_interval_secs: clamp_poll_interval(settings.poll_interval_secs),
         minimize_to_tray: settings.minimize_to_tray,
         start_minimized: settings.start_minimized,
+        theme: settings.theme,
     };
     let mut payload = serde_json::to_string_pretty(&normalized).map_err(io::Error::other)?;
     payload.push('\n');

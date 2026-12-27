@@ -34,9 +34,10 @@ use asusfangui::logs_model::{
     latest_alert_level, LogFilter,
 };
 use asusfangui::settings_store::{
-    load_settings, save_settings, GuiSettings, DEFAULT_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS,
-    MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
+    load_settings, save_settings, GuiSettings, ThemeMode, DEFAULT_POLL_INTERVAL_SECS,
+    MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS, POLL_PRESETS,
 };
+use asusfangui::theme::{resolve_theme, ResolvedTheme, ThemePalette};
 use asusfangui::tray_model::{
     build_tray_menu_items, decode_png_to_argb32, format_tray_tooltip, should_minimize_on_close,
     TrayCommand, TrayMenuEntry, TraySnapshot,
@@ -461,6 +462,7 @@ fn settings_store_default_clamp_and_atomic_roundtrip() {
             poll_interval_secs: 0,
             minimize_to_tray: true,
             start_minimized: false,
+            theme: ThemeMode::default(),
         },
     )
     .expect("save clamped low");
@@ -472,6 +474,7 @@ fn settings_store_default_clamp_and_atomic_roundtrip() {
         poll_interval_secs: 5,
         minimize_to_tray: false,
         start_minimized: true,
+        theme: ThemeMode::Dark,
     };
     save_settings(&path, &settings).expect("save valid");
     assert_eq!(load_settings(&path), settings);
@@ -1202,4 +1205,100 @@ fn autostart_render_and_atomic_sync_lifecycle() {
     if let Some(resolved) = resolve_autostart_path() {
         assert!(resolved.ends_with("autostart/asusfangui.desktop"));
     }
+}
+
+#[test]
+fn settings_without_theme_field_defaults_to_system_and_roundtrips() {
+    let tmp = TempTestDir::new("theme_settings");
+    let path = tmp.path().join("settings.json");
+
+    fs::write(&path, r#"{"version":1,"poll_interval_secs":5}"#).expect("write legacy");
+    let loaded = load_settings(&path);
+    assert_eq!(loaded.theme, ThemeMode::System);
+    assert_eq!(loaded.poll_interval_secs, 5);
+
+    for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+        let settings = GuiSettings {
+            version: 1,
+            poll_interval_secs: 5,
+            minimize_to_tray: true,
+            start_minimized: false,
+            theme: mode,
+        };
+        save_settings(&path, &settings).expect("save settings");
+        let reloaded = load_settings(&path);
+        assert_eq!(reloaded.theme, mode);
+    }
+}
+
+#[test]
+fn resolve_theme_maps_all_modes_and_appearances() {
+    use gpui::WindowAppearance;
+
+    assert_eq!(
+        resolve_theme(ThemeMode::System, WindowAppearance::Light),
+        ResolvedTheme::Light
+    );
+    assert_eq!(
+        resolve_theme(ThemeMode::System, WindowAppearance::VibrantLight),
+        ResolvedTheme::Light
+    );
+    assert_eq!(
+        resolve_theme(ThemeMode::System, WindowAppearance::Dark),
+        ResolvedTheme::Dark
+    );
+    assert_eq!(
+        resolve_theme(ThemeMode::System, WindowAppearance::VibrantDark),
+        ResolvedTheme::Dark
+    );
+
+    for appearance in [
+        WindowAppearance::Light,
+        WindowAppearance::VibrantLight,
+        WindowAppearance::Dark,
+        WindowAppearance::VibrantDark,
+    ] {
+        assert_eq!(
+            resolve_theme(ThemeMode::Light, appearance),
+            ResolvedTheme::Light
+        );
+        assert_eq!(
+            resolve_theme(ThemeMode::Dark, appearance),
+            ResolvedTheme::Dark
+        );
+    }
+}
+
+#[test]
+fn theme_palettes_use_asus_corporate_blue_and_high_contrast_on_accent() {
+    use gpui::WindowAppearance;
+
+    let light = ThemePalette::light();
+    let dark = ThemePalette::dark();
+
+    for palette in [light, dark] {
+        assert_eq!(palette.bg_btn_primary, 0x00539b);
+        assert_eq!(palette.text_on_accent, 0xffffff);
+        assert_ne!(palette.text_on_accent, palette.bg_btn_primary);
+        assert_ne!(palette.text_on_accent, palette.bg_btn_danger);
+        assert_ne!(palette.text_primary, palette.bg_root);
+    }
+
+    assert_ne!(light.bg_root, dark.bg_root);
+    assert_eq!(
+        ThemePalette::for_mode(ThemeMode::System, WindowAppearance::Light),
+        light
+    );
+    assert_eq!(
+        ThemePalette::for_mode(ThemeMode::System, WindowAppearance::Dark),
+        dark
+    );
+    assert_eq!(
+        ThemePalette::for_mode(ThemeMode::Light, WindowAppearance::Dark),
+        light
+    );
+    assert_eq!(
+        ThemePalette::for_mode(ThemeMode::Dark, WindowAppearance::Light),
+        dark
+    );
 }
