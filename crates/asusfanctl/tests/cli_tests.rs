@@ -665,3 +665,127 @@ fn self_update_dry_run_enforces_privilege_and_short_circuits_without_network() {
         2
     );
 }
+
+#[test]
+fn cli_internal_write_and_remove_user_artifacts_roundtrip() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let dest_bin = home.join(".local/bin/asusfangui");
+    let dest_cfg = home.join(".config/asusfangui/settings.json");
+
+    // Hidden internal commands must not appear in --help.
+    let help_out = Command::new(bin_path())
+        .arg("--help")
+        .output()
+        .expect("execute --help");
+    assert!(help_out.status.success());
+    let help_text = String::from_utf8_lossy(&help_out.stdout);
+    assert!(!help_text.contains("internal-write-user-file"));
+    assert!(!help_text.contains("internal-remove-user-artifacts"));
+    assert!(help_text.contains("install"));
+    assert!(help_text.contains("uninstall"));
+
+    // Write binary payload via internal-write-user-file with mode 0755.
+    let mut child = Command::new(bin_path())
+        .args([
+            "internal-write-user-file",
+            "--mode",
+            "0755",
+            "--dest",
+            dest_bin.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn internal-write-user-file");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"gui-binary-bytes")
+        .expect("write stdin");
+    let write_out = child.wait_with_output().expect("wait");
+    assert!(
+        write_out.status.success(),
+        "internal-write-user-file failed: {}",
+        String::from_utf8_lossy(&write_out.stderr)
+    );
+    assert_eq!(fs::read(&dest_bin).unwrap(), b"gui-binary-bytes");
+    assert_eq!(
+        fs::metadata(&dest_bin).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+
+    // Reject invalid / special octal modes.
+    for bad_mode in ["not-octal", "0888", "4755", "1777", ""] {
+        let out = Command::new(bin_path())
+            .args([
+                "internal-write-user-file",
+                "--mode",
+                bad_mode,
+                "--dest",
+                dest_cfg.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .expect("spawn bad mode");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for bad mode {bad_mode:?}, got {:?} ({})",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Seed config dir and unrelated file, then run internal-remove-user-artifacts.
+    fs::create_dir_all(dest_cfg.parent().unwrap()).unwrap();
+    fs::write(&dest_cfg, b"{}").unwrap();
+    let keep_file = home.join(".config/keep.txt");
+    fs::write(&keep_file, b"keep").unwrap();
+
+    let rm_out = Command::new(bin_path())
+        .args([
+            "internal-remove-user-artifacts",
+            "--home",
+            home.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn internal-remove-user-artifacts");
+    assert!(
+        rm_out.status.success(),
+        "internal-remove-user-artifacts failed: {}",
+        String::from_utf8_lossy(&rm_out.stderr)
+    );
+    assert!(!dest_bin.exists());
+    assert!(!home.join(".config/asusfangui").exists());
+    assert_eq!(fs::read_to_string(&keep_file).unwrap(), "keep");
+}
+
+#[test]
+fn cli_install_accepts_flags_and_rejects_missing_payload_dir() {
+    let tmp = TempDir::new().expect("tempdir");
+    let test_root = tmp.path().join("root");
+    let missing_payload = tmp.path().join("missing-payload");
+
+    let out = Command::new(bin_path())
+        .env("ASUS_FAN_TEST_ROOT", &test_root)
+        .env("TARGET_USER", "root")
+        .args([
+            "install",
+            "--version",
+            "v0.8.0",
+            "--payload-dir",
+            missing_payload.to_str().unwrap(),
+            "--from-updater",
+        ])
+        .output()
+        .expect("spawn asusfanctl install");
+    assert!(!out.status.success());
+    let err_json: Value = serde_json::from_slice(&out.stderr).expect("stderr must be JSON");
+    assert_eq!(err_json["ok"], Value::Bool(false));
+}

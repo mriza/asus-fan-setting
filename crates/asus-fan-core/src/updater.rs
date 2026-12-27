@@ -1,4 +1,4 @@
-//! Release update checking, SHA-256 verification, and `install.sh` handoff.
+//! Release update checking, SHA-256 verification, and pure-Rust tarball self-update.
 
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{Read, Write};
@@ -19,8 +19,10 @@ pub const GITHUB_LATEST_API_URL: &str =
 pub const GITHUB_DOWNLOAD_PREFIX: &str =
     "https://github.com/mriza/asus-fan-setting/releases/download/";
 pub const INSTALL_SCRIPT_ASSET_NAME: &str = "install.sh";
+pub const STANDALONE_CTL_ASSET_NAME: &str = "asusfanctl-linux-x86_64";
 pub const RELEASE_ASSET_SUFFIX: &str = "-linux-x86_64.tar.gz";
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
+pub const MAX_TARBALL_BYTES: usize = 64 * 1024 * 1024;
 
 const MAX_REDIRECTS: usize = 5;
 const HTTP_TIMEOUT_SECS: u64 = 10;
@@ -43,7 +45,7 @@ struct ReleaseInfo {
     release_notes: String,
     published_at: Option<String>,
     asset_name: String,
-    install_script_url: String,
+    tarball_url: String,
     checksums_url: String,
 }
 
@@ -288,10 +290,81 @@ pub fn write_verified_install_script(
     Ok(dest_path)
 }
 
+/// Verifies `tarball_bytes` against `expected_asset_name` in `checksums_text`,
+/// extracts it with `tar -xzf` into `dest_dir`, and returns the single top-level directory.
+pub fn extract_verified_tarball(
+    tarball_bytes: &[u8],
+    expected_asset_name: &str,
+    checksums_text: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf, AsusFanError> {
+    let expected_sha = parse_sha256_for_asset(checksums_text, expected_asset_name)?;
+    verify_sha256_bytes(tarball_bytes, &expected_sha)?;
+
+    let archive_tmp = tempfile::Builder::new()
+        .prefix("asus-fan-archive-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()?;
+    let archive_path = archive_tmp.path().join(expected_asset_name);
+    let mut archive_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&archive_path)?;
+    archive_file.write_all(tarball_bytes)?;
+    archive_file.sync_all()?;
+    drop(archive_file);
+
+    fs::create_dir_all(dest_dir)?;
+    let output = Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(dest_dir)
+        .arg("--no-same-owner")
+        .output()?;
+    drop(archive_tmp);
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Failed to extract release tarball ({}): {detail}",
+            output.status
+        )));
+    }
+
+    let mut top_dirs = Vec::new();
+    for entry in fs::read_dir(dest_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            return Err(AsusFanError::UpdateFailed(
+                "Release tarball must contain a single top-level directory".to_string(),
+            ));
+        }
+        top_dirs.push(entry.path());
+    }
+    if top_dirs.len() != 1 {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Expected exactly 1 top-level directory in release tarball, found {}",
+            top_dirs.len()
+        )));
+    }
+    top_dirs.pop().ok_or_else(|| {
+        AsusFanError::UpdateFailed("Release tarball extracted no directories".to_string())
+    })
+}
+
 fn http_get_bytes(
     initial_url: &str,
     accept: Option<&str>,
     enforce_download_prefix: bool,
+    max_bytes: usize,
 ) -> Result<Vec<u8>, AsusFanError> {
     if enforce_download_prefix {
         validate_initial_download_url(initial_url)?;
@@ -350,11 +423,11 @@ fn http_get_bytes(
         if (200..=299).contains(&status) {
             let mut buf = Vec::new();
             resp.into_reader()
-                .take((MAX_RESPONSE_BYTES + 1) as u64)
+                .take(max_bytes.saturating_add(1) as u64)
                 .read_to_end(&mut buf)?;
-            if buf.len() > MAX_RESPONSE_BYTES {
+            if buf.len() > max_bytes {
                 return Err(AsusFanError::UpdateFailed(format!(
-                    "Response from {current_url} exceeded maximum allowed size ({MAX_RESPONSE_BYTES} bytes)"
+                    "Response from {current_url} exceeded maximum allowed size ({max_bytes} bytes)"
                 )));
             }
             return Ok(buf);
@@ -400,15 +473,15 @@ fn parse_release_payload(raw_json: &[u8]) -> Result<ReleaseInfo, AsusFanError> {
         "asus-fan-setting-{}{RELEASE_ASSET_SUFFIX}",
         payload.tag_name
     );
-    let install_script_url = format!(
-        "{GITHUB_DOWNLOAD_PREFIX}{}/{INSTALL_SCRIPT_ASSET_NAME}",
+    let tarball_url = format!(
+        "{GITHUB_DOWNLOAD_PREFIX}{}/{expected_tarball}",
         payload.tag_name
     );
     let checksums_url = format!(
         "{GITHUB_DOWNLOAD_PREFIX}{}/{CHECKSUMS_ASSET_NAME}",
         payload.tag_name
     );
-    validate_initial_download_url(&install_script_url)?;
+    validate_initial_download_url(&tarball_url)?;
     validate_initial_download_url(&checksums_url)?;
 
     let mut asset_name = expected_tarball.clone();
@@ -416,7 +489,10 @@ fn parse_release_payload(raw_json: &[u8]) -> Result<ReleaseInfo, AsusFanError> {
         if asset.name == expected_tarball {
             validate_initial_download_url(&asset.browser_download_url)?;
             asset_name = asset.name.clone();
-        } else if asset.name == INSTALL_SCRIPT_ASSET_NAME || asset.name == CHECKSUMS_ASSET_NAME {
+        } else if asset.name == CHECKSUMS_ASSET_NAME
+            || asset.name == STANDALONE_CTL_ASSET_NAME
+            || asset.name == INSTALL_SCRIPT_ASSET_NAME
+        {
             validate_initial_download_url(&asset.browser_download_url)?;
         }
     }
@@ -428,7 +504,7 @@ fn parse_release_payload(raw_json: &[u8]) -> Result<ReleaseInfo, AsusFanError> {
         release_notes: payload.body.unwrap_or_default(),
         published_at: payload.published_at,
         asset_name,
-        install_script_url,
+        tarball_url,
         checksums_url,
     })
 }
@@ -438,8 +514,57 @@ fn fetch_latest_release() -> Result<ReleaseInfo, AsusFanError> {
         GITHUB_LATEST_API_URL,
         Some("application/vnd.github+json"),
         false,
+        MAX_RESPONSE_BYTES,
     )?;
     parse_release_payload(&body)
+}
+
+fn normalize_release_tag(raw: &str) -> Result<String, AsusFanError> {
+    let version = validate_tag_name(raw)?;
+    Ok(format!("v{version}"))
+}
+
+fn fetch_and_extract_tarball(
+    asset_name: &str,
+    tarball_url: &str,
+    checksums_url: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf, AsusFanError> {
+    let checksums_bytes = http_get_bytes(checksums_url, None, true, MAX_RESPONSE_BYTES)?;
+    let checksums_text = String::from_utf8(checksums_bytes).map_err(|err| {
+        AsusFanError::UpdateFailed(format!("SHA256SUMS.txt is not valid UTF-8: {err}"))
+    })?;
+    let tarball_bytes = http_get_bytes(tarball_url, None, true, MAX_TARBALL_BYTES)?;
+    extract_verified_tarball(&tarball_bytes, asset_name, &checksums_text, dest_dir)
+}
+
+/// Downloads `SHA256SUMS.txt` and the release tarball for `tag` (or latest when `None`),
+/// verifies SHA-256 before extraction, and returns the extracted payload directory.
+pub fn download_and_extract_release_payload(
+    tag: Option<&str>,
+    dest_dir: &Path,
+) -> Result<PathBuf, AsusFanError> {
+    match tag {
+        Some(raw_tag) => {
+            let tag_name = normalize_release_tag(raw_tag)?;
+            let asset_name = format!("asus-fan-setting-{tag_name}{RELEASE_ASSET_SUFFIX}");
+            let tarball_url = format!("{GITHUB_DOWNLOAD_PREFIX}{tag_name}/{asset_name}");
+            let checksums_url =
+                format!("{GITHUB_DOWNLOAD_PREFIX}{tag_name}/{CHECKSUMS_ASSET_NAME}");
+            validate_initial_download_url(&tarball_url)?;
+            validate_initial_download_url(&checksums_url)?;
+            fetch_and_extract_tarball(&asset_name, &tarball_url, &checksums_url, dest_dir)
+        }
+        None => {
+            let release = fetch_latest_release()?;
+            fetch_and_extract_tarball(
+                &release.asset_name,
+                &release.tarball_url,
+                &release.checksums_url,
+                dest_dir,
+            )
+        }
+    }
 }
 
 /// Checks GitHub Releases `latest` against `current_version` without modifying files.
@@ -475,7 +600,8 @@ fn validate_sudo_user(sudo_user: &str) -> Result<(), AsusFanError> {
     Ok(())
 }
 
-/// Downloads and SHA-256-verifies the latest release's `install.sh`, then runs `install.sh --from-updater`.
+/// Downloads and SHA-256-verifies the latest release tarball, extracts it into a private
+/// temp directory, and runs `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`.
 pub fn run_self_update_via_installer(
     current_version: &str,
     sudo_user: &str,
@@ -505,25 +631,32 @@ pub fn run_self_update_via_installer(
         UpdateRelation::Outdated => {}
     }
 
-    let checksums_bytes = http_get_bytes(&release.checksums_url, None, true)?;
-    let checksums_text = String::from_utf8(checksums_bytes).map_err(|err| {
-        AsusFanError::UpdateFailed(format!("SHA256SUMS.txt is not valid UTF-8: {err}"))
-    })?;
-    let script_bytes = http_get_bytes(&release.install_script_url, None, true)?;
-
     let temp_dir = tempfile::Builder::new()
         .prefix("asus-fan-update-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir()?;
 
-    let script_path =
-        write_verified_install_script(&script_bytes, &checksums_text, temp_dir.path())?;
+    let extracted_dir = fetch_and_extract_tarball(
+        &release.asset_name,
+        &release.tarball_url,
+        &release.checksums_url,
+        temp_dir.path(),
+    )?;
 
-    let output = Command::new("bash")
-        .arg(&script_path)
+    let installer_bin = extracted_dir.join("asusfanctl");
+    if !installer_bin.is_file() {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Release tarball is missing asusfanctl binary in {}",
+            extracted_dir.display()
+        )));
+    }
+
+    let output = Command::new(&installer_bin)
+        .arg("install")
         .arg("--from-updater")
+        .arg("--payload-dir")
+        .arg(&extracted_dir)
         .env("TARGET_USER", sudo_user)
-        .env("ASUS_FAN_VERSION", &release.tag_name)
         .output()?;
 
     drop(temp_dir);
@@ -537,7 +670,7 @@ pub fn run_self_update_via_installer(
             stdout.trim()
         };
         return Err(AsusFanError::UpdateFailed(format!(
-            "install.sh --from-updater failed ({}): {detail}",
+            "asusfanctl install --from-updater failed ({}): {detail}",
             output.status
         )));
     }

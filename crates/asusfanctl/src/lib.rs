@@ -14,6 +14,10 @@ use asus_fan_core::controller::FanController;
 use asus_fan_core::curves::EDITABLE_PROFILE_NAMES;
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::event_log::{LogEntry, LogLevel};
+use asus_fan_core::installer::{
+    remove_user_artifacts_in_home, run_install, run_uninstall, write_user_file_from_reader,
+    InstallOptions,
+};
 use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use asus_fan_core::updater::{
     check_latest_release, run_self_update_via_installer, SelfUpdateResult,
@@ -203,8 +207,39 @@ enum Commands {
     },
     /// Check GitHub Releases for a newer version.
     CheckUpdate,
-    /// Download, verify, and run the latest release installer (root via sudo only).
+    /// Download, verify, and apply the latest release tarball (root via sudo only).
     SelfUpdate,
+    /// Install system and desktop components from a local payload or GitHub Release.
+    Install {
+        /// Specific release tag to download (for example: v0.8.0).
+        #[arg(long)]
+        version: Option<String>,
+        /// Use an already-extracted local release payload directory.
+        #[arg(long)]
+        payload_dir: Option<PathBuf>,
+        /// Internal flag used by `asusfanctl self-update`.
+        #[arg(long)]
+        from_updater: bool,
+    },
+    /// Restore factory curves and remove all current and legacy artifacts.
+    Uninstall,
+    /// Internal helper: atomically write a single user-space file from stdin.
+    #[command(hide = true)]
+    InternalWriteUserFile {
+        /// Octal file permissions (for example: 0644 or 0755).
+        #[arg(long)]
+        mode: String,
+        /// Destination file path inside the target user's home directory.
+        #[arg(long)]
+        dest: PathBuf,
+    },
+    /// Internal helper: remove user-space artifacts inside the given home directory.
+    #[command(hide = true)]
+    InternalRemoveUserArtifacts {
+        /// Target user's home directory.
+        #[arg(long)]
+        home: PathBuf,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -362,6 +397,23 @@ fn read_profile_from_stdin() -> Result<BTreeMap<String, Vec<(i32, i32)>>, CliErr
         .map_err(|err| CliError::InvalidArguments(format!("Invalid profile JSON: {err}")))
 }
 
+fn parse_octal_mode(raw: &str) -> Result<u32, CliError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err(CliError::InvalidArguments(format!(
+            "Invalid octal mode: {raw:?}"
+        )));
+    }
+    let parsed = u32::from_str_radix(trimmed, 8)
+        .map_err(|err| CliError::InvalidArguments(format!("Invalid octal mode {raw:?}: {err}")))?;
+    if parsed > 0o777 {
+        return Err(CliError::InvalidArguments(format!(
+            "Refusing permission mode outside 0000..=0777: {raw:?}"
+        )));
+    }
+    Ok(parsed)
+}
+
 fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError> {
     enforce_sudo_privilege_boundary(euid, sudo_user, cli.state_dir.is_some())?;
     sanitize_process_env(euid, sudo_user);
@@ -470,6 +522,34 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
                 io::stdout().lock(),
                 run_self_update_via_installer,
             )?;
+            Ok(())
+        }
+        Commands::Install {
+            version,
+            payload_dir,
+            from_updater,
+        } => {
+            let env: HashMap<String, String> = std::env::vars().collect();
+            let opts = InstallOptions {
+                version,
+                payload_dir,
+                from_updater,
+            };
+            run_install(&opts, &env)?;
+            Ok(())
+        }
+        Commands::Uninstall => {
+            let env: HashMap<String, String> = std::env::vars().collect();
+            run_uninstall(&env)?;
+            Ok(())
+        }
+        Commands::InternalWriteUserFile { mode, dest } => {
+            let parsed_mode = parse_octal_mode(&mode)?;
+            write_user_file_from_reader(&dest, parsed_mode, &mut io::stdin().lock())?;
+            Ok(())
+        }
+        Commands::InternalRemoveUserArtifacts { home } => {
+            remove_user_artifacts_in_home(&home)?;
             Ok(())
         }
     }

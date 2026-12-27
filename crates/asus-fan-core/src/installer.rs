@@ -857,6 +857,23 @@ fn should_allow_cwd_payload_fallback(euid: u32) -> bool {
     euid != 0
 }
 
+fn download_release_payload_to_temp(
+    version: Option<&str>,
+) -> Result<(PathBuf, Option<TempDir>), AsusFanError> {
+    let temp_dir = tempfile::Builder::new()
+        .prefix("asus-fan-payload-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let extracted = crate::updater::download_and_extract_release_payload(version, temp_dir.path())?;
+    if !verify_payload_dir(&extracted) {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Downloaded release payload is missing required files: {}",
+            extracted.display()
+        )));
+    }
+    Ok((extracted, Some(temp_dir)))
+}
+
 fn resolve_payload_dir(opts: &InstallOptions) -> Result<(PathBuf, Option<TempDir>), AsusFanError> {
     if let Some(ref explicit) = opts.payload_dir {
         if !verify_payload_dir(explicit) {
@@ -868,10 +885,8 @@ fn resolve_payload_dir(opts: &InstallOptions) -> Result<(PathBuf, Option<TempDir
         return Ok((explicit.clone(), None));
     }
 
-    if opts.version.is_some() {
-        return Err(AsusFanError::UpdateFailed(
-            "Remote release download is not wired yet; pass --payload-dir <DIR>.".into(),
-        ));
+    if let Some(ref version) = opts.version {
+        return download_release_payload_to_temp(Some(version.as_str()));
     }
 
     if let Ok(exe) = std::env::current_exe() {
@@ -896,10 +911,7 @@ fn resolve_payload_dir(opts: &InstallOptions) -> Result<(PathBuf, Option<TempDir
         }
     }
 
-    Err(AsusFanError::UpdateFailed(
-        "No local release payload found. Pass --payload-dir <DIR> (remote tarball download is not wired yet)."
-            .into(),
-    ))
+    download_release_payload_to_temp(None)
 }
 
 fn ensure_no_symlink_under_home(home: &Path, rel: &str) -> Result<(), AsusFanError> {

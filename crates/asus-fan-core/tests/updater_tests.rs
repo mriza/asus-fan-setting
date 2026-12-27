@@ -1,15 +1,17 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::updater::{
-    compare_versions, parse_sha256_for_asset, run_self_update_via_installer,
-    validate_initial_download_url, validate_redirect_url, verify_sha256_bytes,
-    write_verified_install_script, UpdateRelation, CHECKSUMS_ASSET_NAME, GITHUB_DOWNLOAD_PREFIX,
-    GITHUB_LATEST_API_URL, INSTALL_SCRIPT_ASSET_NAME, RELEASE_ASSET_SUFFIX,
+    compare_versions, download_and_extract_release_payload, extract_verified_tarball,
+    parse_sha256_for_asset, run_self_update_via_installer, validate_initial_download_url,
+    validate_redirect_url, verify_sha256_bytes, UpdateRelation, CHECKSUMS_ASSET_NAME,
+    GITHUB_DOWNLOAD_PREFIX, GITHUB_LATEST_API_URL, INSTALL_SCRIPT_ASSET_NAME, MAX_TARBALL_BYTES,
+    RELEASE_ASSET_SUFFIX, STANDALONE_CTL_ASSET_NAME,
 };
 use asus_fan_core::APP_VERSION;
 
@@ -29,8 +31,10 @@ fn constants_match_hardcoded_github_endpoints() {
         "https://github.com/mriza/asus-fan-setting/releases/download/"
     );
     assert_eq!(INSTALL_SCRIPT_ASSET_NAME, "install.sh");
+    assert_eq!(STANDALONE_CTL_ASSET_NAME, "asusfanctl-linux-x86_64");
     assert_eq!(RELEASE_ASSET_SUFFIX, "-linux-x86_64.tar.gz");
     assert_eq!(CHECKSUMS_ASSET_NAME, "SHA256SUMS.txt");
+    assert_eq!(MAX_TARBALL_BYTES, 64 * 1024 * 1024);
 }
 
 #[test]
@@ -166,41 +170,106 @@ fn sha256_verification_rejects_mismatch_and_missing_entry() {
     ));
 }
 
+fn create_test_tarball(top_dir_name: &str, files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let staging = TempDir::new().expect("staging tempdir");
+    let top_dir = staging.path().join(top_dir_name);
+    fs::create_dir_all(&top_dir).expect("mkdir top_dir");
+    for (rel, contents, mode) in files {
+        let p = top_dir.join(rel);
+        fs::create_dir_all(p.parent().expect("parent")).expect("mkdir parent");
+        fs::write(&p, contents).expect("write file");
+        fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).expect("chmod file");
+    }
+
+    let archive_path = staging.path().join("payload.tar.gz");
+    let status = Command::new("tar")
+        .arg("-czf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(staging.path())
+        .arg(top_dir_name)
+        .status()
+        .expect("run tar -czf");
+    assert!(status.success(), "tar -czf failed");
+    fs::read(&archive_path).expect("read tarball")
+}
+
 #[test]
-fn write_verified_install_script_refuses_tampered_script_and_writes_0700_on_match() {
-    let valid_script = b"#!/usr/bin/env bash\nset -euo pipefail\necho updated\n";
-    let valid_digest = sha256_hex(valid_script);
+fn extract_verified_tarball_refuses_tampered_archive_and_extracts_on_match() {
+    let asset_name = "asus-fan-setting-v0.8.0-linux-x86_64.tar.gz";
+    let top_dir_name = "asus-fan-setting-v0.8.0-linux-x86_64";
+    let valid_tarball = create_test_tarball(
+        top_dir_name,
+        &[
+            ("asusfanctl", b"fake-ctl-bin", 0o755),
+            ("asusfangui", b"fake-gui-bin", 0o755),
+            ("assets/asus-icon.png", b"fake-png", 0o644),
+        ],
+    );
+    let valid_digest = sha256_hex(&valid_tarball);
     let checksums = format!(
-        "{valid_digest}  install.sh\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  asus-fan-setting-v0.3.1-linux-x86_64.tar.gz\n"
+        "{valid_digest}  {asset_name}\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  {STANDALONE_CTL_ASSET_NAME}\n"
     );
 
     let bad_dir = TempDir::new().unwrap();
-    let tampered_script = b"#!/usr/bin/env bash\nrm -rf /\n";
-    let err = write_verified_install_script(tampered_script, &checksums, bad_dir.path())
-        .expect_err("tampered script must be rejected");
+    let mut tampered = valid_tarball.clone();
+    if let Some(last) = tampered.last_mut() {
+        *last ^= 0xff;
+    }
+    let err = extract_verified_tarball(&tampered, asset_name, &checksums, bad_dir.path())
+        .expect_err("tampered tarball must be rejected");
     assert!(matches!(err, AsusFanError::UpdateFailed(_)));
     assert!(
-        !bad_dir.path().join("install.sh").exists(),
-        "no file should be written when SHA-256 verification fails"
+        fs::read_dir(bad_dir.path()).unwrap().next().is_none(),
+        "no files should be extracted when SHA-256 verification fails"
     );
 
-    let missing_entry_err = write_verified_install_script(
-        valid_script,
+    let missing_entry_err = extract_verified_tarball(
+        &valid_tarball,
+        asset_name,
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  other.tar.gz\n",
         bad_dir.path(),
     )
     .expect_err("missing checksum entry must be rejected");
     assert!(matches!(missing_entry_err, AsusFanError::UpdateFailed(_)));
-    assert!(!bad_dir.path().join("install.sh").exists());
+    assert!(fs::read_dir(bad_dir.path()).unwrap().next().is_none());
 
     let good_dir = TempDir::new().unwrap();
-    let written_path = write_verified_install_script(valid_script, &checksums, good_dir.path())
-        .expect("matching script must succeed");
-    assert_eq!(written_path, good_dir.path().join("install.sh"));
-    assert_eq!(fs::read(&written_path).unwrap(), valid_script);
+    let extracted_dir =
+        extract_verified_tarball(&valid_tarball, asset_name, &checksums, good_dir.path())
+            .expect("matching tarball must extract cleanly");
+    assert_eq!(extracted_dir, good_dir.path().join(top_dir_name));
+    assert_eq!(
+        fs::read(extracted_dir.join("asusfanctl")).unwrap(),
+        b"fake-ctl-bin"
+    );
+    assert_eq!(
+        fs::read(extracted_dir.join("asusfangui")).unwrap(),
+        b"fake-gui-bin"
+    );
+    assert_eq!(
+        fs::read(extracted_dir.join("assets/asus-icon.png")).unwrap(),
+        b"fake-png"
+    );
+    let ctl_mode = fs::metadata(extracted_dir.join("asusfanctl"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(ctl_mode, 0o755);
+}
 
-    let mode = fs::metadata(&written_path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
+#[test]
+fn download_and_extract_release_payload_rejects_invalid_tags() {
+    let dest = TempDir::new().unwrap();
+    for bad_tag in ["", "../evil", "v0.8.0/extra", "not-a-tag", "v0.8"] {
+        let err = download_and_extract_release_payload(Some(bad_tag), dest.path())
+            .expect_err(&format!("expected rejection for tag={bad_tag:?}"));
+        assert!(
+            matches!(err, AsusFanError::UpdateFailed(_)),
+            "expected UpdateFailed for {bad_tag:?}, got {err:?}"
+        );
+    }
 }
 
 #[test]
