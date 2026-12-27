@@ -102,8 +102,8 @@ fn create_release_fixtures(
     )
     .unwrap();
     fs::copy(
-        root.join("assets/asus-rog.png"),
-        stage_dir.join("assets/asus-rog.png"),
+        root.join("assets/asus-icon.png"),
+        stage_dir.join("assets/asus-icon.png"),
     )
     .unwrap();
     fs::copy(root.join("uninstall.sh"), stage_dir.join("uninstall.sh")).unwrap();
@@ -718,8 +718,8 @@ fn local_install_migrates_v1_v2_and_cleans_legacy_python_artifacts() {
     )
     .unwrap();
     fs::copy(
-        root.join("assets/asus-rog.png"),
-        payload_dir.join("assets/asus-rog.png"),
+        root.join("assets/asus-icon.png"),
+        payload_dir.join("assets/asus-icon.png"),
     )
     .unwrap();
 
@@ -963,4 +963,211 @@ fn uninstall_sh_resets_factory_and_removes_all_artifacts() {
         );
     }
     assert!(!user_home_in_root.join(".config/asusfangui").exists());
+}
+
+fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+    let a = a as i32;
+    let b = b as i32;
+    let c = c as i32;
+    let p = a + b - c;
+    let pa = (p - a).abs();
+    let pb = (p - b).abs();
+    let pc = (p - c).abs();
+    if pa <= pb && pa <= pc {
+        a as u8
+    } else if pb <= pc {
+        b as u8
+    } else {
+        c as u8
+    }
+}
+
+fn decode_png_rgba8(path: &Path) -> (u32, u32, Vec<u8>) {
+    let bytes = fs::read(path).expect("read png file");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "invalid PNG signature");
+
+    let mut pos = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut bit_depth = 0u8;
+    let mut color_type = 0u8;
+    let mut interlace = 0u8;
+    let mut idat = Vec::new();
+    let mut saw_ihdr = false;
+    let mut saw_iend = false;
+
+    while pos + 8 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let chunk_type = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start + len;
+        assert!(data_end + 4 <= bytes.len(), "truncated PNG chunk");
+        let data = &bytes[data_start..data_end];
+        match chunk_type {
+            b"IHDR" => {
+                assert_eq!(len, 13, "IHDR must be 13 bytes");
+                width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+                bit_depth = data[8];
+                color_type = data[9];
+                interlace = data[12];
+                saw_ihdr = true;
+            }
+            b"IDAT" => idat.extend_from_slice(data),
+            b"IEND" => {
+                saw_iend = true;
+                break;
+            }
+            _ => {}
+        }
+        pos = data_end + 4;
+    }
+
+    assert!(saw_ihdr && saw_iend, "PNG missing IHDR or IEND");
+    assert_eq!(bit_depth, 8, "expected 8-bit PNG");
+    assert_eq!(color_type, 6, "expected RGBA PNG (color_type=6)");
+    assert_eq!(interlace, 0, "expected non-interlaced PNG");
+
+    let mut child = Command::new("python3")
+        .args([
+            "-c",
+            "import sys, zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read()))",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn python3 zlib inflate");
+    child.stdin.take().unwrap().write_all(&idat).unwrap();
+    let out = child.wait_with_output().expect("wait zlib inflate");
+    assert!(
+        out.status.success(),
+        "zlib inflate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let bpp = 4usize;
+    let stride = (width as usize) * bpp;
+    let raw = out.stdout;
+    assert_eq!(raw.len(), (height as usize) * (1 + stride));
+
+    let mut pixels = vec![0u8; (height as usize) * stride];
+    for y in 0..(height as usize) {
+        let row_start = y * (1 + stride);
+        let filter = raw[row_start];
+        let src = &raw[row_start + 1..row_start + 1 + stride];
+        let dst_offset = y * stride;
+        for i in 0..stride {
+            let left = if i >= bpp {
+                pixels[dst_offset + i - bpp]
+            } else {
+                0
+            };
+            let up = if y > 0 {
+                pixels[dst_offset - stride + i]
+            } else {
+                0
+            };
+            let up_left = if y > 0 && i >= bpp {
+                pixels[dst_offset - stride + i - bpp]
+            } else {
+                0
+            };
+            pixels[dst_offset + i] = match filter {
+                0 => src[i],
+                1 => src[i].wrapping_add(left),
+                2 => src[i].wrapping_add(up),
+                3 => src[i].wrapping_add((((left as u16) + (up as u16)) / 2) as u8),
+                4 => src[i].wrapping_add(paeth_predictor(left, up, up_left)),
+                other => panic!("unsupported PNG filter type {other}"),
+            };
+        }
+    }
+
+    (width, height, pixels)
+}
+
+#[test]
+fn brand_assets_match_asus_corporate_blue_spec() {
+    let root = repo_root();
+    assert!(
+        !root.join("assets/asus-rog.png").exists(),
+        "legacy assets/asus-rog.png must be deleted"
+    );
+
+    let (icon_w, icon_h, icon_px) = decode_png_rgba8(&root.join("assets/asus-icon.png"));
+    assert_eq!((icon_w, icon_h), (128, 128));
+    let px = |buf: &[u8], w: u32, x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * w + x) * 4) as usize;
+        [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+    };
+    assert_eq!(px(&icon_px, icon_w, 0, 0)[3], 0, "icon corner must be transparent");
+    assert_eq!(
+        px(&icon_px, icon_w, 12, 64),
+        [0x00, 0x53, 0x9b, 255],
+        "icon squircle edge sample must be solid ASUS Corporate Blue #00539B"
+    );
+
+    let (logo_w, logo_h, logo_px) = decode_png_rgba8(&root.join("assets/asus-logotype.png"));
+    assert_eq!((logo_w, logo_h), (256, 56));
+    assert_eq!(
+        px(&logo_px, logo_w, 0, 0)[3],
+        0,
+        "logotype corner must be transparent"
+    );
+    let mut opaque_count = 0usize;
+    for chunk in logo_px.chunks_exact(4) {
+        if chunk[3] > 0 {
+            opaque_count += 1;
+            assert_eq!(
+                [chunk[0], chunk[1], chunk[2]],
+                [0x00, 0x53, 0x9b],
+                "non-transparent logotype pixel must be RGB #00539B, got {:?}",
+                chunk
+            );
+        }
+    }
+    assert!(opaque_count > 100, "logotype must contain visible pixels");
+}
+
+#[test]
+fn install_sh_drops_privileges_for_home_and_removes_root_chown() {
+    let root = repo_root();
+    let install_content = fs::read_to_string(root.join("install.sh")).expect("read install.sh");
+
+    assert!(
+        install_content.contains("run_as_target_user"),
+        "install.sh must define/use run_as_target_user"
+    );
+    assert!(
+        install_content.contains("install_user_file_from_stdin"),
+        "install.sh must define/use install_user_file_from_stdin"
+    );
+    assert!(
+        install_content.contains("assets/asus-icon.png"),
+        "install.sh must reference assets/asus-icon.png"
+    );
+    assert!(
+        !install_content.contains("assets/asus-rog.png"),
+        "install.sh must not reference legacy assets/asus-rog.png"
+    );
+    assert!(
+        !install_content.contains("chown -R \"${target_user}"),
+        "install.sh must not run root chown -R inside user HOME"
+    );
+    assert!(
+        !install_content.contains("chown \"${target_user}"),
+        "install.sh must not run root chown inside user HOME"
+    );
+    assert!(
+        !install_content.contains("chown "),
+        "install.sh must not invoke chown"
+    );
+
+    let uninstall_content = fs::read_to_string(root.join("uninstall.sh")).expect("read uninstall.sh");
+    assert!(
+        uninstall_content.contains("asus-rog.png"),
+        "uninstall.sh must continue removing legacy asus-rog.png"
+    );
 }

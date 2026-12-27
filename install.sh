@@ -52,7 +52,7 @@ verify_payload_dir() {
         "systemd/asus-fan-wake.service"
         "systemd/asus-fan-watch.service"
         "desktop/asusfangui.desktop.in"
-        "assets/asus-rog.png"
+        "assets/asus-icon.png"
     )
     local rel
     for rel in "${required[@]}"; do
@@ -82,14 +82,14 @@ find_local_payload() {
        && -f "${script_dir}/systemd/asus-fan-wake.service" \
        && -f "${script_dir}/systemd/asus-fan-watch.service" \
        && -f "${script_dir}/desktop/asusfangui.desktop.in" \
-       && -f "${script_dir}/assets/asus-rog.png" ]]; then
+       && -f "${script_dir}/assets/asus-icon.png" ]]; then
         local stage="${WORK_DIR}/local_stage"
         mkdir -p "${stage}/systemd" "${stage}/desktop" "${stage}/assets"
         cp "${script_dir}/target/release/asusfanctl" "${stage}/asusfanctl"
         cp "${script_dir}/target/release/asusfangui" "${stage}/asusfangui"
         cp "${script_dir}/systemd/asus-fan-"*.service "${stage}/systemd/"
         cp "${script_dir}/desktop/asusfangui.desktop.in" "${stage}/desktop/asusfangui.desktop.in"
-        cp "${script_dir}/assets/asus-rog.png" "${stage}/assets/asus-rog.png"
+        cp "${script_dir}/assets/asus-icon.png" "${stage}/assets/asus-icon.png"
         if [[ -f "${script_dir}/uninstall.sh" ]]; then
             cp "${script_dir}/uninstall.sh" "${stage}/uninstall.sh"
         fi
@@ -215,17 +215,28 @@ atomic_install_file() {
     mv -f "$tmp" "$dst"
 }
 
-atomic_write_text() {
-    local mode="$1"
-    local dst="$2"
-    local content="$3"
-    local dir tmp
-    dir="$(dirname "$dst")"
-    mkdir -p "$dir"
-    tmp="$(mktemp "${dir}/.tmp.XXXXXX")"
-    printf '%s\n' "$content" > "$tmp"
-    chmod "$mode" "$tmp"
-    mv -f "$tmp" "$dst"
+run_as_target_user() {
+    local target_user="$1"
+    shift
+    if [[ $EUID -ne 0 ]]; then
+        "$@"
+    elif command -v runuser &>/dev/null; then
+        runuser -u "$target_user" -- "$@"
+    elif command -v sudo &>/dev/null; then
+        sudo -u "$target_user" -- "$@"
+    else
+        printf 'Error: Neither runuser nor sudo is available to drop privileges for %s.\n' "$target_user" >&2
+        return 1
+    fi
+}
+
+install_user_file_from_stdin() {
+    local target_user="$1"
+    local mode="$2"
+    local dst="$3"
+    run_as_target_user "$target_user" bash -c \
+        'set -euo pipefail; mode="$1"; dst="$2"; dir="$(dirname "$dst")"; mkdir -p "$dir"; tmp="$(mktemp "${dir}/.tmp.XXXXXX")"; trap '\''rm -f "$tmp"'\'' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$dst"; trap - EXIT' \
+        _ "$mode" "$dst"
 }
 
 atomic_symlink() {
@@ -345,28 +356,18 @@ run_privileged_install() {
     desktop_rendered="${desktop_tpl//__EXEC__/$gui_bin}"
     desktop_rendered="${desktop_rendered//__ICON__/$gui_icon}"
 
-    atomic_install_file 0755 "${payload_dir}/asusfangui" "$gui_bin"
-    atomic_install_file 0644 "${payload_dir}/assets/asus-rog.png" "$gui_icon"
-    atomic_write_text 0644 "$gui_desktop" "$desktop_rendered"
-
-    if [[ $EUID -eq 0 ]]; then
-        local target_group
-        target_group="$(id -gn "$target_user")"
-        chown -R "${target_user}:${target_group}" \
-            "${target_home}/.local/bin" \
-            "${target_home}/.local/share/icons" \
-            "${target_home}/.local/share/applications"
-        chown "${target_user}:${target_group}" "${target_home}/.local" "${target_home}/.local/share"
-    fi
+    install_user_file_from_stdin "$target_user" 0755 "$gui_bin" < "${payload_dir}/asusfangui"
+    install_user_file_from_stdin "$target_user" 0644 "$gui_icon" < "${payload_dir}/assets/asus-icon.png"
+    printf '%s\n' "$desktop_rendered" | install_user_file_from_stdin "$target_user" 0644 "$gui_desktop"
 
     if command -v desktop-file-validate &>/dev/null; then
-        desktop-file-validate "$gui_desktop" &>/dev/null || true
+        run_as_target_user "$target_user" desktop-file-validate "$gui_desktop" &>/dev/null || true
     fi
     if command -v update-desktop-database &>/dev/null; then
-        update-desktop-database "${target_home}/.local/share/applications" &>/dev/null || true
+        run_as_target_user "$target_user" update-desktop-database "${target_home}/.local/share/applications" &>/dev/null || true
     fi
     if command -v gtk-update-icon-cache &>/dev/null; then
-        gtk-update-icon-cache -f -t "${target_home}/.local/share/icons/hicolor" &>/dev/null || true
+        run_as_target_user "$target_user" gtk-update-icon-cache -f -t "${target_home}/.local/share/icons/hicolor" &>/dev/null || true
     fi
 
     # 4. State preservation & legacy Python v1/v2 cleanup
@@ -495,7 +496,8 @@ main() {
             printf 'set -Eeuo pipefail\n'
             declare -f resolve_target_user_home
             declare -f atomic_install_file
-            declare -f atomic_write_text
+            declare -f run_as_target_user
+            declare -f install_user_file_from_stdin
             declare -f atomic_symlink
             declare -f install_sudoers_rule
             declare -f on_install_err

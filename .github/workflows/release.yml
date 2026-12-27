@@ -108,7 +108,7 @@ jobs:
           cp systemd/asus-fan-wake.service "${STAGE_DIR}/systemd/"
           cp systemd/asus-fan-watch.service "${STAGE_DIR}/systemd/"
           cp desktop/asusfangui.desktop.in "${STAGE_DIR}/desktop/asusfangui.desktop.in"
-          cp assets/asus-rog.png "${STAGE_DIR}/assets/asus-rog.png"
+          cp assets/asus-icon.png "${STAGE_DIR}/assets/asus-icon.png"
           cp uninstall.sh "${STAGE_DIR}/uninstall.sh"
           cp LICENSE "${STAGE_DIR}/LICENSE"
           cp README.md "${STAGE_DIR}/README.md"

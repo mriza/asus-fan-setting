@@ -17,7 +17,7 @@ resolver = "2"
 members = ["crates/asus-fan-core"]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 "#;

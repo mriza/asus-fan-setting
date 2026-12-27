@@ -50,7 +50,7 @@ const CHANNEL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const TRAY_COMMAND_INTERVAL: Duration = Duration::from_millis(150);
 const WATCHER_LOST_GRACE: Duration = Duration::from_secs(10);
 
-const BUNDLED_ICON_PNG: &[u8] = include_bytes!("../../../assets/asus-rog.png");
+const BUNDLED_ICON_PNG: &[u8] = include_bytes!("../../../assets/asus-icon.png");
 
 /// Top-level 3-mode radio selection for the compact main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
