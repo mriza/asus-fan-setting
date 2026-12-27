@@ -12,11 +12,10 @@ use asus_fan_core::event_log::{LogEntry, LogLevel};
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
 use asusfangui::app::{
-    build_curve_preview_rows, build_privileged_cmd, build_privileged_cmd_with_override,
-    channel_header, effective_cli_mode, format_gpu_temp, manual_profile_label, split_user_mode,
-    MainModeChoice, LOGS_WINDOW_HEIGHT_PX, LOGS_WINDOW_WIDTH_PX, MANUAL_PROFILE_OPTIONS,
-    MODE_OPTIONS, SETTINGS_WINDOW_HEIGHT_PX, SETTINGS_WINDOW_WIDTH_PX, WINDOW_INITIAL_HEIGHT_PX,
-    WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
+    apply_telemetry_into, build_privileged_cmd, build_privileged_cmd_with_override, channel_header,
+    effective_cli_mode, format_gpu_temp, manual_profile_label, split_user_mode, MainModeChoice,
+    LOGS_WINDOW_HEIGHT_PX, LOGS_WINDOW_WIDTH_PX, MANUAL_PROFILE_OPTIONS, SETTINGS_WINDOW_HEIGHT_PX,
+    SETTINGS_WINDOW_WIDTH_PX, WINDOW_INITIAL_HEIGHT_PX, WINDOW_MIN_HEIGHT_PX, WINDOW_WIDTH_PX,
 };
 use asusfangui::autostart::{
     render_autostart_desktop, resolve_autostart_path, sync_autostart_file,
@@ -30,8 +29,7 @@ use asusfangui::curve_editor::{
     factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
 };
 use asusfangui::logs_model::{
-    can_clear_logs, filter_entries, format_entries_for_copy, format_timestamp_short,
-    latest_alert_level, LogFilter,
+    can_clear_logs, filter_entries, format_entries_for_copy, latest_alert_level, LogFilter,
 };
 use asusfangui::settings_store::{
     load_settings, save_settings, GuiSettings, ThemeMode, DEFAULT_POLL_INTERVAL_SECS,
@@ -163,49 +161,11 @@ fn format_gpu_temp_cases() {
 }
 
 #[test]
-fn curve_preview_adapts_to_1_2_3_fans() {
+fn channel_header_formats_known_and_unknown_channels() {
     assert_eq!(channel_header("pwm1"), "CPU (pwm1)");
     assert_eq!(channel_header("pwm2"), "GPU (pwm2)");
     assert_eq!(channel_header("pwm3"), "Mid (pwm3)");
     assert_eq!(channel_header("pwm4"), "PWM4 (pwm4)");
-
-    // Balanced radio label must use literal '&' (no doubled '&&').
-    let balanced_label = MODE_OPTIONS
-        .iter()
-        .find(|(id, _)| *id == "balanced")
-        .map(|(_, label)| *label)
-        .expect("balanced mode option");
-    assert_eq!(balanced_label, "Balanced — Manual lock (cool & smooth)");
-    assert!(!balanced_label.contains("&&"));
-    assert_eq!(MODE_OPTIONS.len(), 5);
-
-    // 1 fan: ["pwm1"]
-    let st1 = make_status(&["pwm1"], "balanced");
-    let (title1, headers1, rows1) = build_curve_preview_rows(&st1, "balanced");
-    assert!(title1.contains("balanced") && title1.contains("CPU"));
-    assert_eq!(headers1, vec!["Temp", "CPU (pwm1)"]);
-    assert_eq!(rows1.len(), 8);
-    assert_eq!(rows1[0], vec!["30°C", "20%"]);
-    assert_eq!(rows1[7], vec!["86°C", "90%"]);
-
-    // 2 fans: ["pwm1", "pwm2"]
-    let st2 = make_status(&["pwm1", "pwm2"], "balanced");
-    let (title2, headers2, rows2) = build_curve_preview_rows(&st2, "auto");
-    assert!(title2.contains("balanced") && title2.contains("CPU / GPU"));
-    assert_eq!(headers2, vec!["Temp", "CPU (pwm1)", "GPU (pwm2)"]);
-    assert_eq!(rows2.len(), 8);
-    assert_eq!(rows2[0], vec!["30°C", "20%", "25%"]);
-
-    // 3 fans: ["pwm1", "pwm2", "pwm3"]
-    let st3 = make_status(&["pwm1", "pwm2", "pwm3"], "balanced");
-    let (title3, headers3, rows3) = build_curve_preview_rows(&st3, "balanced");
-    assert!(title3.contains("balanced") && title3.contains("CPU / GPU / Mid"));
-    assert_eq!(
-        headers3,
-        vec!["Temp", "CPU (pwm1)", "GPU (pwm2)", "Mid (pwm3)"]
-    );
-    assert_eq!(rows3.len(), 8);
-    assert_eq!(rows3[0], vec!["30°C", "20%", "25%", "30%"]);
 }
 
 #[test]
@@ -624,12 +584,6 @@ fn logs_model_filters_alert_badge_and_timestamp() {
     assert_eq!(latest_alert_level(&entries[2..]), None);
     assert_eq!(latest_alert_level(&entries[1..]), Some(LogLevel::Warn));
     assert_eq!(latest_alert_level(&entries), Some(LogLevel::Error));
-
-    assert_eq!(
-        format_timestamp_short("2026-12-25T12:40:12.123456+00:00"),
-        "2026-12-25 12:40:12"
-    );
-    assert_eq!(format_timestamp_short("not-a-timestamp"), "not-a-timestamp");
 }
 
 #[test]
@@ -895,17 +849,28 @@ fn from_imported_curves_rejects_below_factory_and_handles_rounding_lift() {
 #[test]
 fn save_profile_feedback_and_factory_fingerprint() {
     let applied =
-        format_save_profile_feedback("User 1", r#"{"ok":true,"status":"saved_and_applied"}"#);
+        format_save_profile_feedback("User 1", r#"{"ok":true,"status":"saved_and_applied"}"#)
+            .expect("ok applied");
     assert!(applied.contains("applied"), "got: {applied}");
 
-    let saved_only = format_save_profile_feedback("User 1", r#"{"ok":true,"status":"saved"}"#);
+    let saved_only = format_save_profile_feedback("User 1", r#"{"ok":true,"status":"saved"}"#)
+        .expect("ok saved");
     assert!(
         saved_only.contains("not currently active"),
         "got: {saved_only}"
     );
 
-    let fallback = format_save_profile_feedback("User 1", "non-json");
+    let fallback = format_save_profile_feedback("User 1", "non-json").expect("non-json fallback");
     assert_eq!(fallback, "Saved User 1 curve successfully.");
+
+    let rejected =
+        format_save_profile_feedback("User 1", r#"{"ok":false,"message":"floor violation"}"#)
+            .expect_err("ok:false must return Err");
+    assert!(rejected.contains("floor violation"), "got: {rejected}");
+
+    let rejected_no_msg =
+        format_save_profile_feedback("User 1", r#"{"ok":false}"#).expect_err("ok:false no message");
+    assert!(!rejected_no_msg.is_empty());
 
     let mut status = make_editor_status();
     let fp1 = factory_curves_fingerprint(&status).expect("fp1");
@@ -1301,4 +1266,61 @@ fn theme_palettes_use_asus_corporate_blue_and_high_contrast_on_accent() {
         ThemePalette::for_mode(ThemeMode::Dark, WindowAppearance::Light),
         dark
     );
+}
+
+#[test]
+fn apply_telemetry_syncs_external_cli_change_without_clobbering_pending_choice() {
+    // 1. Unapplied radio/dropdown choice must survive routine telemetry polls where
+    //    `user_mode` and `initialized` have not changed.
+    let mut current = make_status(&["pwm1", "pwm2"], "balanced");
+    current.user_mode = Some("balanced".to_string());
+    let mut mode_choice = MainModeChoice::Manual;
+    let mut manual_profile = "performance".to_string();
+
+    let mut routine = make_status(&["pwm1", "pwm2"], "performance");
+    routine.user_mode = Some("balanced".to_string());
+    routine.curves = None;
+    routine.temperatures.cpu_c = Some(72.0);
+    apply_telemetry_into(&mut current, &mut mode_choice, &mut manual_profile, routine);
+    assert_eq!(mode_choice, MainModeChoice::Manual);
+    assert_eq!(manual_profile, "performance");
+    assert_eq!(current.temperatures.cpu_c, Some(72.0));
+    assert_eq!(current.system_power_mode, "performance");
+    assert!(
+        current.curves.is_some(),
+        "poll with curves=None must keep cached curves"
+    );
+
+    // 2. External CLI `set-mode quiet` updates `user_mode` and syncs radio/dropdown.
+    let mut external_mode = make_status(&["pwm1", "pwm2"], "balanced");
+    external_mode.user_mode = Some("quiet".to_string());
+    external_mode.curves = None;
+    apply_telemetry_into(
+        &mut current,
+        &mut mode_choice,
+        &mut manual_profile,
+        external_mode,
+    );
+    assert_eq!(current.user_mode.as_deref(), Some("quiet"));
+    assert_eq!(mode_choice, MainModeChoice::Manual);
+    assert_eq!(manual_profile, "quiet");
+
+    // 3. External CLI `reset` / uninitialized state flips `initialized`, updates
+    //    `has_factory_default`, clears stale curves, and resets mode_choice via split_user_mode.
+    let mut external_reset = make_status(&["pwm1", "pwm2"], "balanced");
+    external_reset.initialized = false;
+    external_reset.has_factory_default = false;
+    external_reset.user_mode = None;
+    external_reset.curves = None;
+    apply_telemetry_into(
+        &mut current,
+        &mut mode_choice,
+        &mut manual_profile,
+        external_reset,
+    );
+    assert!(!current.initialized);
+    assert!(!current.has_factory_default);
+    assert_eq!(current.user_mode, None);
+    assert!(current.curves.is_none());
+    assert_eq!(mode_choice, MainModeChoice::Factory);
 }

@@ -1002,13 +1002,20 @@ impl SettingsView {
             let _ = weak.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
-                    Ok(stdout) => {
-                        this.curve_save_status =
-                            Some((false, format_save_profile_feedback(display, &stdout)));
-                        app_entity.update(cx, |app, cx| {
-                            app.refresh_status(cx);
-                        });
-                    }
+                    Ok(stdout) => match format_save_profile_feedback(display, &stdout) {
+                        Ok(msg) => {
+                            this.curve_save_status = Some((false, msg));
+                            app_entity.update(cx, |app, cx| {
+                                app.refresh_status(cx);
+                            });
+                        }
+                        Err(msg) => {
+                            this.curve_save_status = Some((true, msg));
+                            app_entity.update(cx, |app, cx| {
+                                app.refresh_logs(cx);
+                            });
+                        }
+                    },
                     Err(err) => {
                         this.curve_save_status =
                             Some((true, format_command_error("Save failed", &err)));

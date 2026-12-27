@@ -410,15 +410,26 @@ impl CurveEditorDraft {
 }
 
 /// Format a user-facing feedback message from `asusfanctl save-profile` stdout JSON.
-pub fn format_save_profile_feedback(profile_label: &str, stdout: &str) -> String {
-    let status = serde_json::from_str::<serde_json::Value>(stdout)
-        .ok()
-        .and_then(|v| v.get("status").and_then(|s| s.as_str()).map(str::to_string));
-    match status.as_deref() {
-        Some("saved_and_applied") => format!("Saved and applied {profile_label} curve."),
-        Some("saved") => format!("Saved {profile_label} curve (not currently active)."),
-        _ => format!("Saved {profile_label} curve successfully."),
+/// Returns `Err` when the JSON payload explicitly reports `"ok": false`.
+pub fn format_save_profile_feedback(profile_label: &str, stdout: &str) -> Result<String, String> {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout) {
+        if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let msg = val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Backend rejected the fan curve.");
+            return Err(format!("Failed to save {profile_label} curve: {msg}"));
+        }
+        return match val.get("status").and_then(|s| s.as_str()) {
+            Some("saved_and_applied") => Ok(format!("Saved and applied {profile_label} curve.")),
+            Some("saved") => Ok(format!(
+                "Saved {profile_label} curve (not currently active)."
+            )),
+            _ => Ok(format!("Saved {profile_label} curve successfully.")),
+        };
     }
+    Ok(format!("Saved {profile_label} curve successfully."))
 }
 
 /// Return a comparable snapshot of `Factory Default` `(temp_c, pwm)` curves when initialized.

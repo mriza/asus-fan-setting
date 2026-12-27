@@ -1,5 +1,6 @@
 pub mod app;
 pub mod autostart;
+pub mod backend;
 pub mod curve_canvas;
 pub mod curve_editor;
 pub mod logs_model;
