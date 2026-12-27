@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AsusFanError;
+use crate::fs_util::parse_pwm_channel;
 use crate::hwmon::{sort_channel_names, POINT_COUNT};
 
 pub const PROFILE_NAMES: [&str; 6] = [
@@ -268,14 +269,6 @@ pub fn interpolate_pwm(curve: &[(i32, i32)], temp_c: i32) -> Result<i32, AsusFan
     Ok(validated[validated.len() - 1].1)
 }
 
-fn parse_pwm_channel_index(name: &str) -> Option<u32> {
-    let digits = name.strip_prefix("pwm")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<u32>().ok()
-}
-
 fn enforce_monotonic(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
     let mut result = Vec::with_capacity(points.len());
     let mut max_pwm = 0;
@@ -323,7 +316,7 @@ pub fn generate_custom_profiles(
 ) -> Result<ProfileCurves, AsusFanError> {
     let mut channels: Vec<(u32, String)> = factory_curves
         .keys()
-        .filter_map(|key| parse_pwm_channel_index(key).map(|idx| (idx, key.clone())))
+        .filter_map(|key| parse_pwm_channel(key).map(|idx| (idx, key.clone())))
         .collect();
     channels.sort_by_key(|(idx, _)| *idx);
 

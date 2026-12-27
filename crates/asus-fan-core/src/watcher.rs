@@ -36,6 +36,14 @@ const DEFAULT_DBUS_COMMANDS: &[&[&str]] = &[
 ];
 
 const STOP_CHECK_SLICE: Duration = Duration::from_millis(50);
+const DBUS_BACKOFF_INITIAL: Duration = Duration::from_secs(1);
+const DBUS_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const DBUS_HEALTHY_RESET_AFTER: Duration = Duration::from_secs(30);
+
+/// Compute the next exponential D-Bus monitor reconnect backoff, capped at 30 seconds.
+pub fn next_reconnect_backoff(current: Duration) -> Duration {
+    current.saturating_mul(2).min(DBUS_BACKOFF_MAX)
+}
 
 /// Active status of the `asus-fan-watch.service` systemd unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,8 +126,10 @@ fn terminate_child(child: &mut Child) {
     }
 
     let pid = child.id() as libc::pid_t;
-    unsafe {
-        libc::kill(pid, libc::SIGTERM);
+    if pid > 0 {
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
     }
 
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -273,11 +283,19 @@ impl FanWatcher {
             pump_done.store(true, Ordering::Release);
         });
 
+        let max_coalesce = (self.debounce * 4).min(Duration::from_secs(2));
+        let mut first_pending: Option<Instant> = None;
         let mut sync_count = 0usize;
         while !stop.load(Ordering::Acquire) {
             if event_flag.swap(false, Ordering::AcqRel) {
+                let started = *first_pending.get_or_insert_with(Instant::now);
                 loop {
-                    wait_for_stop_or_timeout(&stop, self.debounce);
+                    let elapsed = started.elapsed();
+                    if elapsed >= max_coalesce {
+                        break;
+                    }
+                    let wait = self.debounce.min(max_coalesce.saturating_sub(elapsed));
+                    wait_for_stop_or_timeout(&stop, wait);
                     if stop.load(Ordering::Acquire) {
                         let _ = pump.join();
                         return Ok(sync_count);
@@ -286,6 +304,8 @@ impl FanWatcher {
                         break;
                     }
                 }
+                event_flag.store(false, Ordering::Release);
+                first_pending = None;
                 self.controller.sync()?;
                 sync_count += 1;
             } else if stream_done.load(Ordering::Acquire) {
@@ -339,78 +359,98 @@ impl FanWatcher {
             let listener_controller = self.controller.clone();
 
             Some(thread::spawn(move || {
-                for cmd in cmds {
+                let mut backoff = DBUS_BACKOFF_INITIAL;
+                let mut warned = false;
+                while !listener_stop.load(Ordering::Acquire) {
+                    let mut saw_healthy_run = false;
+                    for cmd in &cmds {
+                        if listener_stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let (program, args) = match cmd.split_first() {
+                            Some(pair) => pair,
+                            None => continue,
+                        };
+                        let started = Instant::now();
+                        let mut child = match Command::new(program)
+                            .args(args)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null())
+                            .spawn()
+                        {
+                            Ok(c) => c,
+                            Err(_) => continue,
+                        };
+
+                        let stdout = match child.stdout.take() {
+                            Some(s) => s,
+                            None => {
+                                terminate_child(&mut child);
+                                continue;
+                            }
+                        };
+
+                        {
+                            let mut slot = listener_child.lock().unwrap_or_else(|e| e.into_inner());
+                            if listener_stop.load(Ordering::Acquire) {
+                                drop(slot);
+                                terminate_child(&mut child);
+                                return;
+                            }
+                            *slot = Some(child);
+                        }
+
+                        let mut saw_output = false;
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines() {
+                            if listener_stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match line {
+                                Ok(text) if !text.trim().is_empty() => {
+                                    saw_output = true;
+                                    listener_pending.store(true, Ordering::Release);
+                                    let (lock, cvar) = &*listener_wake;
+                                    let mut awakened = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    *awakened = true;
+                                    cvar.notify_all();
+                                }
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
+                        }
+
+                        if let Some(mut child) = listener_child
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()
+                        {
+                            terminate_child(&mut child);
+                        }
+
+                        if saw_output || started.elapsed() >= DBUS_HEALTHY_RESET_AFTER {
+                            saw_healthy_run = true;
+                            backoff = DBUS_BACKOFF_INITIAL;
+                            warned = false;
+                        }
+                    }
+
                     if listener_stop.load(Ordering::Acquire) {
                         return;
                     }
-                    let (program, args) = match cmd.split_first() {
-                        Some(pair) => pair,
-                        None => continue,
-                    };
-                    let mut child = match Command::new(program)
-                        .args(args)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    {
-                        Ok(c) => c,
-                        Err(_) => continue,
-                    };
-
-                    let stdout = match child.stdout.take() {
-                        Some(s) => s,
-                        None => {
-                            terminate_child(&mut child);
-                            continue;
-                        }
-                    };
-
-                    {
-                        let mut slot = listener_child.lock().unwrap_or_else(|e| e.into_inner());
-                        if listener_stop.load(Ordering::Acquire) {
-                            drop(slot);
-                            terminate_child(&mut child);
-                            return;
-                        }
-                        *slot = Some(child);
+                    if !saw_healthy_run && !warned {
+                        listener_controller.log_event_as(
+                            LogLevel::Warn,
+                            "watch",
+                            "watch",
+                            "D-Bus PowerProfiles monitor unavailable or exited; \
+                             continuing with polling",
+                        );
+                        warned = true;
                     }
-
-                    let reader = BufReader::new(stdout);
-                    for line in reader.lines() {
-                        if listener_stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        match line {
-                            Ok(text) if !text.trim().is_empty() => {
-                                listener_pending.store(true, Ordering::Release);
-                                let (lock, cvar) = &*listener_wake;
-                                let mut awakened = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                *awakened = true;
-                                cvar.notify_all();
-                            }
-                            Ok(_) => {}
-                            Err(_) => break,
-                        }
-                    }
-
-                    if let Some(mut child) = listener_child
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take()
-                    {
-                        terminate_child(&mut child);
-                    }
-                }
-
-                if !listener_stop.load(Ordering::Acquire) {
-                    listener_controller.log_event_as(
-                        LogLevel::Warn,
-                        "watch",
-                        "watch",
-                        "D-Bus PowerProfiles monitor unavailable or exited; \
-                         continuing with polling",
-                    );
+                    wait_for_stop_or_timeout(&listener_stop, backoff);
+                    backoff = next_reconnect_backoff(backoff);
                 }
             }))
         };
@@ -421,8 +461,15 @@ impl FanWatcher {
                 break;
             }
             if pending_event.load(Ordering::Acquire) {
+                let first_pending = Instant::now();
+                let max_coalesce = (self.debounce * 4).min(Duration::from_secs(2));
                 while pending_event.swap(false, Ordering::AcqRel) && !stop.load(Ordering::Acquire) {
-                    wait_for_stop_or_timeout(&stop, self.debounce);
+                    let elapsed = first_pending.elapsed();
+                    if elapsed >= max_coalesce {
+                        break;
+                    }
+                    let wait = self.debounce.min(max_coalesce.saturating_sub(elapsed));
+                    wait_for_stop_or_timeout(&stop, wait);
                 }
             }
             if stop.load(Ordering::Acquire) {

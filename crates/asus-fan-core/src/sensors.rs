@@ -2,13 +2,12 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::{run_command_with_timeout, MAX_CLI_OUTPUT_BYTES};
 use crate::hwmon::{read_text_safe, sorted_hwmon_dirs};
 
 const CPU_DRIVER_PRIORITY: [&str; 3] = ["k10temp", "coretemp", "acpitz"];
@@ -60,6 +59,31 @@ fn read_labeled_temp(hwmon_dir: &Path, preferred_labels: &[&str]) -> Option<f64>
     }
 
     parse_temp_c(read_text_safe(&hwmon_dir.join("temp1_input")).as_deref())
+}
+
+/// Read CPU and integrated GPU temperatures in a single pass over `hwmon_root`.
+pub fn read_cpu_and_igpu_temps(hwmon_root: &Path) -> (Option<f64>, Option<f64>) {
+    let mut cpu_by_name: HashMap<&str, PathBuf> = HashMap::new();
+    let mut igpu_temp: Option<f64> = None;
+
+    for entry in sorted_hwmon_dirs(hwmon_root) {
+        let Some(name) = read_text_safe(&entry.join("name")) else {
+            continue;
+        };
+        if let Some(&driver) = CPU_DRIVER_PRIORITY.iter().find(|&&d| d == name) {
+            cpu_by_name.entry(driver).or_insert(entry);
+        } else if igpu_temp.is_none() && IGPU_DRIVERS.contains(&name.as_str()) {
+            igpu_temp = read_labeled_temp(&entry, &["edge"]);
+        }
+    }
+
+    let cpu_temp = CPU_DRIVER_PRIORITY.iter().find_map(|driver| {
+        cpu_by_name
+            .get(driver)
+            .and_then(|dir| read_labeled_temp(dir, &["tctl", "package"]))
+    });
+
+    (cpu_temp, igpu_temp)
 }
 
 /// Read CPU temperature in Celsius from `k10temp`, `coretemp`, or `acpitz`.
@@ -163,46 +187,12 @@ where
 }
 
 fn default_nvidia_smi_runner() -> Option<String> {
-    let mut child = Command::new("nvidia-smi")
-        .args(["--query-gpu=temperature.gpu", "--format=csv,noheader"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = stdout.read_to_string(&mut buf);
-        buf
-    });
-
-    let deadline = Instant::now() + NVIDIA_SMI_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let out = reader.join().unwrap_or_default();
-                let trimmed = out.trim();
-                return (status.success() && !trimmed.is_empty()).then(|| trimmed.to_string());
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = reader.join();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return None;
-            }
-        }
-    }
+    run_command_with_timeout(
+        "nvidia-smi",
+        &["--query-gpu=temperature.gpu", "--format=csv,noheader"],
+        NVIDIA_SMI_TIMEOUT,
+        MAX_CLI_OUTPUT_BYTES,
+    )
 }
 
 fn resolve_env_path(
@@ -235,8 +225,7 @@ pub fn read_temperatures(
     );
     let resolved_pci = resolve_env_path(pci_root, env, "ASUS_FAN_PCI_ROOT", DEFAULT_PCI_ROOT);
 
-    let cpu_c = read_cpu_temp_c(&resolved_hwmon);
-    let igpu_c = read_igpu_temp_c(&resolved_hwmon);
+    let (cpu_c, igpu_c) = read_cpu_and_igpu_temps(&resolved_hwmon);
     let (dgpu_c, dgpu_state) = read_dgpu_temp_c(&resolved_pci, default_nvidia_smi_runner);
 
     Temperatures {

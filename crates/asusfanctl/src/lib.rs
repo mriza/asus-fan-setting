@@ -221,15 +221,7 @@ struct LogsPayload {
 }
 
 #[derive(Debug, Serialize)]
-struct ClearLogsPayload<'a> {
-    ok: bool,
-    action: &'a str,
-    status: &'a str,
-    dry_run: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct DryRunSelfUpdatePayload<'a> {
+struct DryRunActionPayload<'a> {
     ok: bool,
     action: &'a str,
     status: &'a str,
@@ -422,7 +414,7 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
                 controller.event_log().clear()?;
                 "cleared"
             };
-            print_json(&ClearLogsPayload {
+            print_json(&DryRunActionPayload {
                 ok: true,
                 action: "clear-logs",
                 status,
@@ -512,7 +504,7 @@ where
     if dry_run {
         return write_json(
             &mut writer,
-            &DryRunSelfUpdatePayload {
+            &DryRunActionPayload {
                 ok: true,
                 action: "self-update",
                 status: "dry_run",

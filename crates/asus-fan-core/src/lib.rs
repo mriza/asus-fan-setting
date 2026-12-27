@@ -1,7 +1,9 @@
+mod command;
 pub mod controller;
 pub mod curves;
 pub mod error;
 pub mod event_log;
+mod fs_util;
 pub mod hwmon;
 pub mod power_mode;
 pub mod sensors;

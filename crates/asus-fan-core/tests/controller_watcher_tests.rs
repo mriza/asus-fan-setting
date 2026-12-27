@@ -16,7 +16,9 @@ use asus_fan_core::hwmon::{
 use asus_fan_core::power_mode::normalize_power_mode;
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::state::StateStore;
-use asus_fan_core::watcher::{parse_systemd_active_state, FanWatcher, ServiceState};
+use asus_fan_core::watcher::{
+    next_reconnect_backoff, parse_systemd_active_state, FanWatcher, ServiceState,
+};
 use asus_fan_core::APP_VERSION;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -539,7 +541,7 @@ fn watcher_check_and_sync_holds_state_lock_across_init_check_and_config_read() {
         "check_and_sync_if_needed did not wait for state_store.locked()"
     );
 
-    state_store.clear_active_state();
+    state_store.clear_active_state().unwrap();
     drop(guard);
 
     let (mode, synced) = handle.join().unwrap().unwrap();
@@ -1138,4 +1140,108 @@ fn parse_systemd_active_state_maps_all_states() {
     );
     assert_eq!(parse_systemd_active_state("unknown"), ServiceState::Unknown);
     assert_eq!(parse_systemd_active_state(""), ServiceState::Unknown);
+}
+
+#[test]
+fn watcher_debounce_respects_max_coalesce_deadline() {
+    let tmp = TempDir::new().unwrap();
+    let hwmon_root = create_fake_hwmon_tree(tmp.path(), 2, 1000, 2);
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_state = Arc::new(Mutex::new("balanced".to_string()));
+
+    let controller = FanController::new(state_store, false)
+        .with_hwmon_discoverer(make_hwmon_discoverer(hwmon_root))
+        .with_power_mode_reader(make_power_reader(power_state))
+        .with_temp_reader(make_temp_reader());
+    controller.setup().unwrap();
+
+    let debounce = Duration::from_millis(80);
+    let max_coalesce = (debounce * 4).min(Duration::from_secs(2));
+    let watcher = FanWatcher::new(controller, debounce, Duration::from_millis(50));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_iter = Arc::clone(&stop);
+    let continuous = std::iter::from_fn(move || {
+        if stop_for_iter.load(Ordering::Acquire) {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(15));
+        Some("org.freedesktop.Properties.PropertiesChanged".to_string())
+    });
+
+    // Stop after roughly 1.8 * max_coalesce so at least one sync must have fired
+    // despite events arriving faster than `debounce`.
+    let stop_for_timer = Arc::clone(&stop);
+    let killer = thread::spawn(move || {
+        thread::sleep(max_coalesce + Duration::from_millis(250));
+        stop_for_timer.store(true, Ordering::Release);
+    });
+
+    let started = Instant::now();
+    let sync_count = watcher.run_debounced_events(continuous, stop).unwrap();
+    killer.join().unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(
+        sync_count >= 1,
+        "continuous event stream starved debounce: sync_count={sync_count} in {elapsed:?}"
+    );
+}
+
+#[test]
+fn watcher_reconnect_backoff_caps_and_interrupts_on_stop() {
+    assert_eq!(
+        next_reconnect_backoff(Duration::from_secs(1)),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        next_reconnect_backoff(Duration::from_secs(2)),
+        Duration::from_secs(4)
+    );
+    assert_eq!(
+        next_reconnect_backoff(Duration::from_secs(16)),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        next_reconnect_backoff(Duration::from_secs(30)),
+        Duration::from_secs(30)
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let hwmon_root = create_fake_hwmon_tree(tmp.path(), 2, 1000, 2);
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_state = Arc::new(Mutex::new("balanced".to_string()));
+
+    let controller = FanController::new(state_store, false)
+        .with_log_source("watch")
+        .with_hwmon_discoverer(make_hwmon_discoverer(hwmon_root))
+        .with_power_mode_reader(make_power_reader(power_state))
+        .with_temp_reader(make_temp_reader());
+    controller.setup().unwrap();
+
+    // Immediately failing command triggers reconnect backoff sleep; setting stop must wake promptly.
+    let watcher = FanWatcher::new(
+        controller,
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    )
+    .with_dbus_commands(vec![vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        "exit 1".to_string(),
+    ]]);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let handle = thread::spawn(move || watcher.run(stop_clone));
+
+    thread::sleep(Duration::from_millis(120));
+    let stop_started = Instant::now();
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap().unwrap();
+    assert!(
+        stop_started.elapsed() < Duration::from_millis(400),
+        "watcher did not interrupt reconnect backoff promptly on stop: {:?}",
+        stop_started.elapsed()
+    );
 }

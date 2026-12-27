@@ -2,11 +2,10 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::command::{run_command_with_timeout, MAX_CLI_OUTPUT_BYTES};
 use crate::error::AsusFanError;
 use crate::hwmon::read_text_safe;
 
@@ -81,48 +80,6 @@ fn read_nonempty_trimmed(path: &Path) -> Option<String> {
     read_text_safe(path).filter(|s| !s.is_empty())
 }
 
-fn run_readonly_cli(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = stdout.read_to_string(&mut buf);
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let out = reader.join().unwrap_or_default();
-                let trimmed = out.trim();
-                return (status.success() && !trimmed.is_empty()).then(|| trimmed.to_string());
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = reader.join();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return None;
-            }
-        }
-    }
-}
-
 /// Read the current system power mode strictly read-only. Returns `(mode, source)`.
 pub fn read_system_power_mode(
     env: &HashMap<String, String>,
@@ -174,7 +131,8 @@ pub fn read_system_power_mode(
         ("tuned-adm", &["active"][..], "tuned-adm"),
         ("powerprofilesctl", &["get"][..], "powerprofilesctl"),
     ] {
-        if let Some(out) = run_readonly_cli(program, args, CLI_TIMEOUT) {
+        if let Some(out) = run_command_with_timeout(program, args, CLI_TIMEOUT, MAX_CLI_OUTPUT_BYTES)
+        {
             let value = if label == "tuned-adm" {
                 out.split_once(':')
                     .map(|(_, rhs)| rhs.trim())

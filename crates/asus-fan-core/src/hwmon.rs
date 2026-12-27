@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AsusFanError;
+use crate::fs_util::parse_pwm_channel;
 
 pub const POINT_COUNT: usize = 8;
 
@@ -42,10 +43,6 @@ fn parse_ascii_uint(raw: &str) -> Option<u32> {
 
 fn parse_hwmon_index(name: &str) -> Option<u32> {
     name.strip_prefix("hwmon").and_then(parse_ascii_uint)
-}
-
-fn parse_pwm_channel_index(name: &str) -> Option<u32> {
-    name.strip_prefix("pwm").and_then(parse_ascii_uint)
 }
 
 fn parse_pwm_enable_index(name: &str) -> Option<u32> {
@@ -140,7 +137,7 @@ pub fn detect_channels(dir: &Path) -> Vec<String> {
 pub fn sort_channel_names(channels: &[String]) -> Result<Vec<String>, AsusFanError> {
     let mut parsed: Vec<(u32, String)> = Vec::with_capacity(channels.len());
     for ch in channels {
-        let Some(idx) = parse_pwm_channel_index(ch) else {
+        let Some(idx) = parse_pwm_channel(ch) else {
             return Err(AsusFanError::InvalidCurve(format!(
                 "Invalid fan channel: {ch:?}"
             )));
@@ -246,7 +243,7 @@ pub fn discover_hwmon(
 }
 
 fn validate_channel(channel: &str, device: Option<&HwmonDevice>) -> Result<(), AsusFanError> {
-    if parse_pwm_channel_index(channel).is_none() {
+    if parse_pwm_channel(channel).is_none() {
         return Err(AsusFanError::InvalidCurve(format!(
             "Invalid fan channel: {channel:?}"
         )));
@@ -357,17 +354,21 @@ pub fn read_fan_sensors(device: &HwmonDevice) -> Vec<FanSensor> {
         .collect()
 }
 
-/// Read CPU/GPU (and optional Mid/extra) RPM from the companion `asus` hwmon directory.
-pub fn read_fan_rpm(device: &HwmonDevice) -> BTreeMap<String, Option<i32>> {
+/// Map pre-scanned `FanSensor` entries to `"cpu"`, `"gpu"`, `"mid"`, or `"fan<N>"` RPM slots.
+pub fn fan_rpm_from_sensors(sensors: &[FanSensor]) -> BTreeMap<String, Option<i32>> {
     let mut result = BTreeMap::from([("cpu".to_string(), None), ("gpu".to_string(), None)]);
-    if device.rpm_dir.is_none() {
-        return result;
-    }
-
-    for sensor in read_fan_sensors(device) {
+    for sensor in sensors {
         result.insert(default_fan_label(sensor.index), sensor.rpm);
     }
     result
+}
+
+/// Read CPU/GPU (and optional Mid/extra) RPM from the companion `asus` hwmon directory.
+pub fn read_fan_rpm(device: &HwmonDevice) -> BTreeMap<String, Option<i32>> {
+    if device.rpm_dir.is_none() {
+        return fan_rpm_from_sensors(&[]);
+    }
+    fan_rpm_from_sensors(&read_fan_sensors(device))
 }
 
 /// Write `"3\n"` to `pwm*_enable` to reset kernel custom curve buffers back to factory.

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::sensors::{
-    detect_nvidia_gpu_runtime_status, read_cpu_temp_c, read_dgpu_temp_c, read_igpu_temp_c,
-    read_temperatures, Temperatures,
+    detect_nvidia_gpu_runtime_status, read_cpu_and_igpu_temps, read_cpu_temp_c, read_dgpu_temp_c,
+    read_igpu_temp_c, read_temperatures, Temperatures,
 };
 use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use tempfile::TempDir;
@@ -57,6 +57,7 @@ fn sensors_cpu_priority_and_igpu_edge() {
     // Before k10temp exists, coretemp Package wins over acpitz and Core 0.
     assert_eq!(read_cpu_temp_c(&hwmon), Some(62.3));
     assert_eq!(read_igpu_temp_c(&hwmon), Some(49.6));
+    assert_eq!(read_cpu_and_igpu_temps(&hwmon), (Some(62.3), Some(49.6)));
 
     // Add k10temp (highest priority) with Tctl at temp3, plus degree value (< 200).
     let h3 = hwmon.join("hwmon3");
@@ -197,7 +198,7 @@ fn state_atomic_roundtrip_and_clear_preserves_factory() {
     }
 
     // clear_active_state removes config.json & profiles.json while preserving factory_default.json.
-    store.clear_active_state();
+    store.clear_active_state().expect("clear active state");
     assert!(store.has_factory_default());
     assert!(!store.is_initialized());
     assert!(!tmp.path().join("state/config.json").exists());
@@ -393,4 +394,15 @@ fn state_lock_serializes_concurrent_threads() {
     }
 
     assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn clear_active_state_propagates_non_not_found_error() {
+    let tmp = TempDir::new().unwrap();
+    let store = StateStore::new(tmp.path().join("state"));
+    let blocker = store.config_file();
+    fs::create_dir_all(blocker.join("nested")).unwrap();
+
+    let err = store.clear_active_state().unwrap_err();
+    assert!(matches!(err, AsusFanError::Io(_)));
 }

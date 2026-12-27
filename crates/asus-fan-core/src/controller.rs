@@ -13,7 +13,7 @@ use crate::curves::{
 use crate::error::AsusFanError;
 use crate::event_log::{EventLog, LogLevel};
 use crate::hwmon::{
-    discover_hwmon, read_channel_curve, read_enable, read_fan_rpm, read_fan_sensors,
+    discover_hwmon, fan_rpm_from_sensors, read_channel_curve, read_enable, read_fan_sensors,
     reset_channel_to_factory_buffer, sort_channel_names, write_channel_curve, FanSensor,
     HwmonDevice,
 };
@@ -567,8 +567,8 @@ impl FanController {
                 rpm_hwmon_path = device.rpm_dir.as_ref().map(|p| p.display().to_string());
                 temp_scale = Some(device.temp_scale);
                 channels = device.channels.clone();
-                fan_rpm = read_fan_rpm(&device);
                 fans = read_fan_sensors(&device);
+                fan_rpm = fan_rpm_from_sensors(&fans);
                 for ch in &device.channels {
                     if let Ok(val) = read_enable(&device, ch) {
                         enable_states.insert(ch.clone(), val);
@@ -677,7 +677,7 @@ impl FanController {
         self.apply_profile_to_device(&device, "factory", &factory.curves, None)?;
 
         if !self.dry_run {
-            self.state_store.clear_active_state();
+            self.state_store.clear_active_state()?;
         }
 
         Ok(ActionPayload {

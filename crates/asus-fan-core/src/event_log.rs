@@ -1,17 +1,15 @@
 //! Bounded persistent backend event log (`events.log`) with dedicated `flock` locking.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 
 use crate::error::AsusFanError;
+use crate::fs_util::{acquire_exclusive_lock, atomic_write_0644, FileLockGuard};
 
 pub const MAX_LOG_ENTRIES: usize = 300;
 
@@ -32,18 +30,6 @@ pub struct LogEntry {
     pub source: String,
     pub action: String,
     pub message: String,
-}
-
-struct EventLockGuard {
-    file: File,
-}
-
-impl Drop for EventLockGuard {
-    fn drop(&mut self) {
-        unsafe {
-            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-        }
-    }
 }
 
 /// Bounded JSONL event log backed by atomic writes under a dedicated `.events.lock`.
@@ -70,38 +56,12 @@ impl EventLog {
         self.state_dir.join(".events.lock")
     }
 
-    fn acquire_lock(&self) -> io::Result<EventLockGuard> {
-        fs::create_dir_all(&self.state_dir)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .mode(0o644)
-            .open(self.lock_file())?;
-        let fd = file.as_raw_fd();
-        loop {
-            let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
-            if rc == 0 {
-                return Ok(EventLockGuard { file });
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
-        }
+    fn acquire_lock(&self) -> io::Result<FileLockGuard> {
+        acquire_exclusive_lock(&self.lock_file())
     }
 
     fn write_atomic_0644(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut tmp = NamedTempFile::new_in(&self.state_dir)?;
-        tmp.write_all(bytes)?;
-        tmp.flush()?;
-        tmp.as_file().sync_all()?;
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
-        tmp.persist(self.log_file()).map_err(|err| err.error)?;
-        Ok(())
+        atomic_write_0644(&self.log_file(), bytes)
     }
 
     fn try_append(
@@ -188,15 +148,19 @@ impl EventLog {
     }
 }
 
+fn format_dt_with_offset(dt: DateTime<FixedOffset>, offset: FixedOffset) -> String {
+    dt.with_timezone(&offset)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
 /// Format an RFC 3339 timestamp string using a fixed UTC offset as `YYYY-MM-DD HH:MM:SS`.
 /// Returns the original input unchanged if it cannot be parsed as RFC 3339.
 pub fn format_timestamp_with_offset(rfc3339: &str, offset: FixedOffset) -> String {
     let Ok(dt) = DateTime::parse_from_rfc3339(rfc3339) else {
         return rfc3339.to_string();
     };
-    dt.with_timezone(&offset)
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string()
+    format_dt_with_offset(dt, offset)
 }
 
 /// Format an RFC 3339 timestamp string in the system's local timezone at that instant.
@@ -206,5 +170,27 @@ pub fn format_timestamp_local(rfc3339: &str) -> String {
         return rfc3339.to_string();
     };
     let offset = Local.offset_from_utc_datetime(&dt.naive_utc()).fix();
-    format_timestamp_with_offset(rfc3339, offset)
+    format_dt_with_offset(dt, offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_timestamp_single_parse_preserves_output() {
+        let sample = "2026-12-27T12:34:56Z";
+        let plus_seven = FixedOffset::east_opt(7 * 3600).expect("valid offset");
+        assert_eq!(
+            format_timestamp_with_offset(sample, plus_seven),
+            "2026-12-27 19:34:56"
+        );
+        let dt = DateTime::parse_from_rfc3339(sample).expect("valid rfc3339");
+        let local_offset = Local.offset_from_utc_datetime(&dt.naive_utc()).fix();
+        assert_eq!(
+            format_timestamp_local(sample),
+            format_timestamp_with_offset(sample, local_offset)
+        );
+        assert_eq!(format_timestamp_local("not-rfc3339"), "not-rfc3339");
+    }
 }

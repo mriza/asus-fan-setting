@@ -5,9 +5,9 @@ use std::path::Path;
 
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::hwmon::{
-    detect_channels, discover_hwmon, read_channel_curve, read_enable, read_fan_rpm,
-    read_fan_sensors, read_text_safe, reset_channel_to_factory_buffer, sort_channel_names,
-    sorted_hwmon_dirs, write_channel_curve, FanSensor, POINT_COUNT,
+    detect_channels, discover_hwmon, fan_rpm_from_sensors, read_channel_curve, read_enable,
+    read_fan_rpm, read_fan_sensors, read_text_safe, reset_channel_to_factory_buffer,
+    sort_channel_names, sorted_hwmon_dirs, write_channel_curve, FanSensor, POINT_COUNT,
 };
 use tempfile::TempDir;
 
@@ -333,4 +333,38 @@ fn reset_channel_to_factory_buffer_writes_3() {
     fs::set_permissions(&pwm2_enable, fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(matches!(res, Err(AsusFanError::FactoryResetRefused(_))));
+}
+
+#[test]
+fn fan_rpm_from_sensors_maps_labels_and_channels_without_rescan() {
+    let sensors = vec![
+        FanSensor {
+            index: 1,
+            channel: "pwm1".to_string(),
+            label: "cpu_fan".to_string(),
+            rpm: Some(2400),
+        },
+        FanSensor {
+            index: 3,
+            channel: "pwm3".to_string(),
+            label: "mid_fan".to_string(),
+            rpm: Some(1500),
+        },
+        FanSensor {
+            index: 4,
+            channel: "pwm4".to_string(),
+            label: "aux_fan".to_string(),
+            rpm: None,
+        },
+    ];
+    let mapped = fan_rpm_from_sensors(&sensors);
+    assert_eq!(
+        mapped,
+        BTreeMap::from([
+            ("cpu".to_string(), Some(2400)),
+            ("gpu".to_string(), None),
+            ("mid".to_string(), Some(1500)),
+            ("fan4".to_string(), None),
+        ])
+    );
 }
