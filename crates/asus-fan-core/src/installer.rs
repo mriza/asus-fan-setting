@@ -181,10 +181,10 @@ pub fn validate_target_username(raw: &str) -> Result<(), AsusFanError> {
                 .into(),
         ));
     }
-    if raw == "root" {
-        return Err(AsusFanError::PrivilegeError(
-            "Refusing to target 'root' as the desktop user.".into(),
-        ));
+    if raw == "root" || raw.eq_ignore_ascii_case("all") {
+        return Err(AsusFanError::PrivilegeError(format!(
+            "Refusing to target reserved sudoers alias/user {raw:?}."
+        )));
     }
     if raw.len() > MAX_USERNAME_LEN {
         return Err(AsusFanError::PrivilegeError(format!(
@@ -853,6 +853,10 @@ fn try_stage_repo_payload(repo_dir: &Path) -> Result<Option<(PathBuf, TempDir)>,
     Ok(Some((stage.to_path_buf(), stage_tmp)))
 }
 
+fn should_allow_cwd_payload_fallback(euid: u32) -> bool {
+    euid != 0
+}
+
 fn resolve_payload_dir(opts: &InstallOptions) -> Result<(PathBuf, Option<TempDir>), AsusFanError> {
     if let Some(ref explicit) = opts.payload_dir {
         if !verify_payload_dir(explicit) {
@@ -883,9 +887,12 @@ fn resolve_payload_dir(opts: &InstallOptions) -> Result<(PathBuf, Option<TempDir
         }
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some((staged, guard)) = try_stage_repo_payload(&cwd)? {
-            return Ok((staged, Some(guard)));
+    // Never load payloads from cwd when privileged (e.g. `sudo asusfanctl install` run in /tmp).
+    if should_allow_cwd_payload_fallback(current_euid()) {
+        if let Ok(cwd) = std::env::current_dir() {
+            if let Some((staged, guard)) = try_stage_repo_payload(&cwd)? {
+                return Ok((staged, Some(guard)));
+            }
         }
     }
 
@@ -939,6 +946,21 @@ pub fn run_install(
     let systemd_etc_dir = root_join(&root_prefix, "etc/systemd/system");
     let sudoers_dir = root_join(&root_prefix, "etc/sudoers.d");
     let usr_local_bin = root_join(&root_prefix, "usr/local/bin");
+
+    // Validate user-space target paths and read desktop template BEFORE stopping watcher or mutating system paths.
+    let gui_bin_rel = ".local/bin/asusfangui";
+    let gui_icon_rel = ".local/share/icons/hicolor/128x128/apps/asusfangui.png";
+    let gui_desktop_rel = ".local/share/applications/asusfangui.desktop";
+    for rel in [gui_bin_rel, gui_icon_rel, gui_desktop_rel] {
+        ensure_no_symlink_under_home(&target_user.home, rel)?;
+    }
+
+    let gui_bin = target_user.home.join(gui_bin_rel);
+    let gui_icon = target_user.home.join(gui_icon_rel);
+    let gui_desktop = target_user.home.join(gui_desktop_rel);
+
+    let desktop_tpl = fs::read_to_string(payload_dir.join("desktop/asusfangui.desktop.in"))?;
+    let desktop_rendered = render_desktop_entry(&desktop_tpl, &gui_bin, &gui_icon);
 
     let is_update = opt_dir.is_dir()
         || usr_local_bin.join("asusfanctl").exists()
@@ -997,20 +1019,6 @@ pub fn run_install(
     atomic_symlink(&ctl_target, &usr_local_bin.join("asusfanctl"))?;
 
     // 3. Stream user-space artifacts through the world-executable root-owned helper as target_user.
-    let gui_bin_rel = ".local/bin/asusfangui";
-    let gui_icon_rel = ".local/share/icons/hicolor/128x128/apps/asusfangui.png";
-    let gui_desktop_rel = ".local/share/applications/asusfangui.desktop";
-    for rel in [gui_bin_rel, gui_icon_rel, gui_desktop_rel] {
-        ensure_no_symlink_under_home(&target_user.home, rel)?;
-    }
-
-    let gui_bin = target_user.home.join(gui_bin_rel);
-    let gui_icon = target_user.home.join(gui_icon_rel);
-    let gui_desktop = target_user.home.join(gui_desktop_rel);
-
-    let desktop_tpl = fs::read_to_string(payload_dir.join("desktop/asusfangui.desktop.in"))?;
-    let desktop_rendered = render_desktop_entry(&desktop_tpl, &gui_bin, &gui_icon);
-
     let gui_bin_str = gui_bin.to_string_lossy().into_owned();
     let gui_icon_str = gui_icon.to_string_lossy().into_owned();
     let gui_desktop_str = gui_desktop.to_string_lossy().into_owned();
@@ -1190,11 +1198,15 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
         }
     }
 
-    let state_store = StateStore::new(&state_dir);
-    if state_store.has_factory_default() {
-        let controller = FanController::new(state_store, false).with_log_source("uninstall");
-        if let Err(err) = controller.reset() {
-            eprintln!("Warning: Failed to restore Factory Default curves before uninstall: {err}");
+    if root_is_empty {
+        let state_store = StateStore::new(&state_dir);
+        if state_store.has_factory_default() {
+            let controller = FanController::new(state_store, false).with_log_source("uninstall");
+            if let Err(err) = controller.reset() {
+                eprintln!(
+                    "Warning: Failed to restore Factory Default curves before uninstall: {err}"
+                );
+            }
         }
     }
 
@@ -1306,6 +1318,9 @@ mod tests {
         for bad in [
             "",
             "root",
+            "ALL",
+            "all",
+            "All",
             "alice/bob",
             "../alice",
             "alice bob",
@@ -1579,5 +1594,49 @@ mod tests {
         }
         assert!(!dir.path().join("opt/asus-fan-ctl").exists());
         assert!(!dir.path().join("var/lib/asus-fan-ctl").exists());
+    }
+
+    #[test]
+    fn cwd_payload_fallback_is_disabled_for_root() {
+        assert!(!should_allow_cwd_payload_fallback(0));
+        assert!(should_allow_cwd_payload_fallback(1000));
+    }
+
+    #[test]
+    fn run_install_preflights_home_symlinks_before_mutating_system_paths() {
+        if current_euid() == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let me = lookup_user_by_uid(current_euid()).expect("lookup current user");
+        let fake_home = root.join(me.home.strip_prefix("/").unwrap_or(me.home.as_path()));
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&fake_home).expect("mkdir fake_home");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        symlink(&outside, fake_home.join(".local")).expect("symlink .local");
+
+        let payload = dir.path().join("payload");
+        for rel in REQUIRED_PAYLOAD_FILES {
+            let p = payload.join(rel);
+            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir payload parent");
+            fs::write(&p, b"dummy").expect("write payload file");
+        }
+
+        let mut env = HashMap::new();
+        env.insert(
+            "ASUS_FAN_TEST_ROOT".into(),
+            root.to_string_lossy().into_owned(),
+        );
+        env.insert("TARGET_USER".into(), me.name);
+
+        let opts = InstallOptions {
+            payload_dir: Some(payload),
+            ..Default::default()
+        };
+        assert!(run_install(&opts, &env).is_err());
+        assert!(!root.join("etc/sudoers.d/asusfanctl").exists());
+        assert!(!root.join("opt/asus-fan-ctl").exists());
+        assert!(!root.join("usr/local/bin/asusfanctl").exists());
     }
 }
