@@ -984,7 +984,10 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 
 fn decode_png_rgba8(path: &Path) -> (u32, u32, Vec<u8>) {
     let bytes = fs::read(path).expect("read png file");
-    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "invalid PNG signature");
+    assert!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "invalid PNG signature"
+    );
 
     let mut pos = 8usize;
     let mut width = 0u32;
@@ -1102,7 +1105,11 @@ fn brand_assets_match_asus_corporate_blue_spec() {
         let idx = ((y * w + x) * 4) as usize;
         [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
     };
-    assert_eq!(px(&icon_px, icon_w, 0, 0)[3], 0, "icon corner must be transparent");
+    assert_eq!(
+        px(&icon_px, icon_w, 0, 0)[3],
+        0,
+        "icon corner must be transparent"
+    );
     assert_eq!(
         px(&icon_px, icon_w, 12, 64),
         [0x00, 0x53, 0x9b, 255],
@@ -1117,7 +1124,7 @@ fn brand_assets_match_asus_corporate_blue_spec() {
         "logotype corner must be transparent"
     );
     let mut opaque_count = 0usize;
-    for chunk in logo_px.chunks_exact(4) {
+    for chunk in logo_px.as_chunks::<4>().0 {
         if chunk[3] > 0 {
             opaque_count += 1;
             assert_eq!(
@@ -1165,7 +1172,8 @@ fn install_sh_drops_privileges_for_home_and_removes_root_chown() {
         "install.sh must not invoke chown"
     );
 
-    let uninstall_content = fs::read_to_string(root.join("uninstall.sh")).expect("read uninstall.sh");
+    let uninstall_content =
+        fs::read_to_string(root.join("uninstall.sh")).expect("read uninstall.sh");
     assert!(
         uninstall_content.contains("asus-rog.png"),
         "uninstall.sh must continue removing legacy asus-rog.png"

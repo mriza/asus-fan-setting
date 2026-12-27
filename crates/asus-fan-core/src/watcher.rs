@@ -412,7 +412,8 @@ impl FanWatcher {
                                     saw_output = true;
                                     listener_pending.store(true, Ordering::Release);
                                     let (lock, cvar) = &*listener_wake;
-                                    let mut awakened = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    let mut awakened =
+                                        lock.lock().unwrap_or_else(|e| e.into_inner());
                                     *awakened = true;
                                     cvar.notify_all();
                                 }

@@ -1,8 +1,5 @@
 //! Shared themed GPUI button and stepper helpers.
 
-// Consumed by view migrations in Tasks 6 and 7.
-#![allow(dead_code)]
-
 use gpui::{div, prelude::*, rgb, FontWeight};
 
 use crate::theme::ThemePalette;

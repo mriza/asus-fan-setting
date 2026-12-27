@@ -131,7 +131,8 @@ pub fn read_system_power_mode(
         ("tuned-adm", &["active"][..], "tuned-adm"),
         ("powerprofilesctl", &["get"][..], "powerprofilesctl"),
     ] {
-        if let Some(out) = run_command_with_timeout(program, args, CLI_TIMEOUT, MAX_CLI_OUTPUT_BYTES)
+        if let Some(out) =
+            run_command_with_timeout(program, args, CLI_TIMEOUT, MAX_CLI_OUTPUT_BYTES)
         {
             let value = if label == "tuned-adm" {
                 out.split_once(':')

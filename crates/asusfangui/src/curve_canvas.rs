@@ -71,29 +71,41 @@ fn pwm_to_pct_f32(pwm: i32) -> f32 {
     (pwm.clamp(0, 255) as f32) * 100.0 / 255.0
 }
 
+/// Build the Factory Default PWM reference polyline clamped to `0°C..=105°C`.
+pub fn factory_reference_polyline(plot: PlotRect, factory_pwm: &[(i32, i32)]) -> Vec<(f32, f32)> {
+    let (Some(&(first_t, first_pwm)), Some(&(last_t, last_pwm))) =
+        (factory_pwm.first(), factory_pwm.last())
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::with_capacity(factory_pwm.len() + 2);
+    if (first_t as f32) > TEMP_MIN {
+        out.push(data_to_plot(plot, TEMP_MIN, pwm_to_pct_f32(first_pwm)));
+    }
+    for &(temp_c, pwm) in factory_pwm {
+        out.push(data_to_plot(plot, temp_c as f32, pwm_to_pct_f32(pwm)));
+    }
+    if (last_t as f32) < TEMP_MAX {
+        out.push(data_to_plot(plot, TEMP_MAX, pwm_to_pct_f32(last_pwm)));
+    }
+    out
+}
+
 /// Build the closed pixel polygon covering the region below the Factory Default PWM curve.
 /// Matches `interpolate_pwm` endpoint clamping from `0°C` through `105°C`.
 pub fn forbidden_floor_polygon(
     plot: PlotRect,
     factory_pwm_points: &[(i32, i32)],
 ) -> Vec<(f32, f32)> {
-    let (Some(&(first_t, first_pwm)), Some(&(last_t, last_pwm))) =
-        (factory_pwm_points.first(), factory_pwm_points.last())
-    else {
+    let ref_line = factory_reference_polyline(plot, factory_pwm_points);
+    if ref_line.is_empty() {
         return Vec::new();
-    };
+    }
 
-    let mut poly = Vec::with_capacity(factory_pwm_points.len() + 4);
+    let mut poly = Vec::with_capacity(ref_line.len() + 2);
     poly.push((plot.x, plot.y + plot.h));
-    if first_t as f32 > TEMP_MIN {
-        poly.push(data_to_plot(plot, TEMP_MIN, pwm_to_pct_f32(first_pwm)));
-    }
-    for &(temp_c, pwm) in factory_pwm_points {
-        poly.push(data_to_plot(plot, temp_c as f32, pwm_to_pct_f32(pwm)));
-    }
-    if (last_t as f32) < TEMP_MAX {
-        poly.push(data_to_plot(plot, TEMP_MAX, pwm_to_pct_f32(last_pwm)));
-    }
+    poly.extend(ref_line);
     poly.push((plot.x + plot.w, plot.y + plot.h));
     poly
 }

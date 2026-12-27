@@ -21,9 +21,9 @@ use asusfangui::autostart::{
     render_autostart_desktop, resolve_autostart_path, sync_autostart_file,
 };
 use asusfangui::curve_canvas::{
-    compute_plot_rect, data_to_plot, forbidden_floor_polygon, hit_test_point, plot_to_data,
-    HIT_RADIUS_PX, PCT_MAX, PCT_MIN, PLOT_PAD_BOTTOM, PLOT_PAD_LEFT, PLOT_PAD_RIGHT, PLOT_PAD_TOP,
-    TEMP_MAX, TEMP_MIN,
+    compute_plot_rect, data_to_plot, factory_reference_polyline, forbidden_floor_polygon,
+    hit_test_point, plot_to_data, HIT_RADIUS_PX, PCT_MAX, PCT_MIN, PLOT_PAD_BOTTOM, PLOT_PAD_LEFT,
+    PLOT_PAD_RIGHT, PLOT_PAD_TOP, TEMP_MAX, TEMP_MIN,
 };
 use asusfangui::curve_editor::{
     factory_curves_fingerprint, format_save_profile_feedback, CurveEditorDraft,
@@ -702,6 +702,30 @@ fn curve_canvas_coordinate_transforms_hit_test_and_forbidden_polygon() {
     assert!((poly[5].1 - expected_end.1).abs() < 1e-4);
     assert_eq!(poly[6], (plot.x + plot.w, plot.y + plot.h));
     assert!(forbidden_floor_polygon(plot, &[]).is_empty());
+}
+
+#[test]
+fn factory_reference_polyline_clamps_endpoints_to_0_and_105() {
+    let plot = compute_plot_rect(0.0, 0.0, 400.0, 220.0);
+    let factory = [(30, 51), (60, 128), (88, 255)];
+    let line = factory_reference_polyline(plot, &factory);
+    assert_eq!(line.len(), 5);
+
+    let expected_start = data_to_plot(plot, TEMP_MIN, 51.0 * 100.0 / 255.0);
+    let expected_mid = data_to_plot(plot, 60.0, 128.0 * 100.0 / 255.0);
+    let expected_end = data_to_plot(plot, TEMP_MAX, 100.0);
+    assert!((line[0].0 - expected_start.0).abs() < 1e-4);
+    assert!((line[0].1 - expected_start.1).abs() < 1e-4);
+    assert!((line[2].0 - expected_mid.0).abs() < 1e-4);
+    assert!((line[2].1 - expected_mid.1).abs() < 1e-4);
+    assert!((line[4].0 - expected_end.0).abs() < 1e-4);
+    assert!((line[4].1 - expected_end.1).abs() < 1e-4);
+
+    assert!(factory_reference_polyline(plot, &[]).is_empty());
+
+    // Exact boundary endpoints must not duplicate 0 or 105.
+    let bounded = [(0, 0), (105, 255)];
+    assert_eq!(factory_reference_polyline(plot, &bounded).len(), 2);
 }
 
 fn make_editor_status() -> StatusPayload {

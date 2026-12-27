@@ -26,10 +26,10 @@ pub use crate::backend::{
 };
 use crate::logs_model::{latest_alert_level, LogFilter};
 use crate::logs_view::LogsView;
+use crate::settings::SettingsView;
 use crate::settings_store::{
     load_settings, resolve_settings_path, ThemeMode, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
 };
-use crate::settings_view::SettingsView;
 use crate::tray::TrayHandle;
 use crate::tray_model::{should_minimize_on_close, TrayCommand, TraySnapshot};
 use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
@@ -733,7 +733,7 @@ impl FanSwitcherApp {
             cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window, cx);
-                SettingsView::new(app_entity, initial_status, focus_handle, cx)
+                SettingsView::new(app_entity, initial_status, focus_handle, window, cx)
             })
         });
         cx.spawn(async move |weak, cx| {
