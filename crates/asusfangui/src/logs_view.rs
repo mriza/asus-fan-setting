@@ -1,20 +1,16 @@
 //! Single-instance Logs window displaying recent bounded backend event log entries.
 
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use asus_fan_core::event_log::{format_timestamp_local, LogLevel};
 use gpui::{div, prelude::*, rgb, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Window};
 
 use crate::app::{format_command_error, run_privileged_cmd, FanSwitcherApp};
+use crate::backend::{await_blocking_task, spawn_blocking_task};
 use crate::logs_model::{can_clear_logs, filter_entries, format_entries_for_copy, LogFilter};
-use crate::views::{
-    button_secondary, CloseWindow, BG_BTN_DANGER, BG_BTN_DANGER_HOVER, BG_BTN_PRIMARY, BG_CARD,
-    BG_ERROR_ROW, BG_HOVER, BG_MENU, BG_ROOT, BG_WARN_BOX, BORDER_ERROR, BORDER_SUBTLE,
-    BORDER_WARN, TEXT_ACCENT, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS,
-    TEXT_WARN,
-};
+use crate::theme::ThemePalette;
+use crate::views::CloseWindow;
+use crate::widgets::{button_danger, button_secondary};
 
 const FILTER_OPTIONS: [(LogFilter, &str, &str); 3] = [
     (LogFilter::All, "filter-all", "All"),
@@ -30,11 +26,26 @@ const FILTER_OPTIONS: [(LogFilter, &str, &str); 3] = [
     ),
 ];
 
-fn level_badge(level: LogLevel) -> (&'static str, u32, u32, u32) {
+fn level_badge(level: LogLevel, palette: &ThemePalette) -> (&'static str, u32, u32, u32) {
     match level {
-        LogLevel::Info => ("INFO", TEXT_ACCENT, BG_MENU, BORDER_SUBTLE),
-        LogLevel::Warn => ("WARN", TEXT_WARN, BG_WARN_BOX, BORDER_WARN),
-        LogLevel::Error => ("ERROR", TEXT_ERROR, BG_ERROR_ROW, BORDER_ERROR),
+        LogLevel::Info => (
+            "INFO",
+            palette.text_accent,
+            palette.bg_menu,
+            palette.border_subtle,
+        ),
+        LogLevel::Warn => (
+            "WARN",
+            palette.text_warn,
+            palette.bg_warn_box,
+            palette.border_warn,
+        ),
+        LogLevel::Error => (
+            "ERROR",
+            palette.text_error,
+            palette.bg_error_row,
+            palette.border_error,
+        ),
     }
 }
 
@@ -61,9 +72,12 @@ impl LogsView {
         app: Entity<FanSwitcherApp>,
         initial_filter: LogFilter,
         focus_handle: FocusHandle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         Self {
             app,
             focus_handle,
@@ -136,33 +150,22 @@ impl LogsView {
         self.status_msg = Some((false, "Clearing event log…".to_string()));
         cx.notify();
 
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let result = run_privileged_cmd(&["clear-logs"]);
-            let _ = tx.send(result);
-        });
-
+        let rx = spawn_blocking_task("asusfan-clear-logs", || run_privileged_cmd(&["clear-logs"]));
         let app_entity = self.app.clone();
         cx.spawn(async move |weak, cx| {
-            let result = loop {
-                match rx.try_recv() {
-                    Ok(r) => break r,
-                    Err(mpsc::TryRecvError::Empty) => {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(30))
-                            .await;
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => return,
-                }
-            };
+            let task_result =
+                await_blocking_task(rx, cx.background_executor(), Duration::from_millis(30)).await;
             let _ = weak.update(cx, |this, cx| {
                 this.clearing = false;
-                match result {
-                    Ok(_) => {
+                match task_result {
+                    Ok(Ok(_)) => {
                         this.status_msg = Some((false, "Event log cleared.".to_string()));
                     }
-                    Err(err) => {
+                    Ok(Err(err)) => {
                         this.status_msg = Some((true, format_command_error("Clear failed", &err)));
+                    }
+                    Err(err) => {
+                        this.status_msg = Some((true, format!("Clear failed: {err}")));
                     }
                 }
                 app_entity.update(cx, |app, cx| {
@@ -174,7 +177,11 @@ impl LogsView {
         .detach();
     }
 
-    fn render_clear_confirm_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_clear_confirm_bar(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .flex()
             .items_center()
@@ -184,12 +191,12 @@ impl LogsView {
             .py_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_ERROR))
-            .bg(rgb(BG_ERROR_ROW))
+            .border_color(rgb(palette.border_error))
+            .bg(rgb(palette.bg_error_row))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .child("Clear all entries from events.log? This cannot be undone."),
             )
             .child(
@@ -198,35 +205,29 @@ impl LogsView {
                     .items_center()
                     .gap_2()
                     .child(
-                        button_secondary("btn-logs-clear-cancel", "Cancel", true)
+                        button_secondary("btn-logs-clear-cancel", "Cancel", true, palette)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_clear(cx))),
                     )
                     .child(
-                        div()
-                            .id("btn-logs-clear-confirm")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(BG_BTN_DANGER))
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(BG_BTN_DANGER_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm_clear(cx)))
-                            .child("Clear Logs"),
+                        button_danger("btn-logs-clear-confirm", "Clear Logs", palette)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_clear(cx))),
                     ),
             )
     }
 
-    fn render_filter_pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_filter_pills(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_bg = palette.bg_hover;
         let bar = div()
             .flex()
             .items_center()
             .justify_between()
             .pb_2()
             .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE));
+            .border_color(rgb(palette.border_subtle));
 
         let mut pills = div().flex().items_center().gap_2();
         for (filter, id, label) in FILTER_OPTIONS {
@@ -239,20 +240,28 @@ impl LogsView {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(if active {
-                        BG_BTN_PRIMARY
+                        palette.bg_btn_primary
                     } else {
-                        BORDER_SUBTLE
+                        palette.border_subtle
                     }))
-                    .bg(rgb(if active { BG_BTN_PRIMARY } else { BG_CARD }))
+                    .bg(rgb(if active {
+                        palette.bg_btn_primary
+                    } else {
+                        palette.bg_card
+                    }))
                     .text_xs()
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                    .text_color(rgb(if active {
+                        palette.text_on_accent
+                    } else {
+                        palette.text_secondary
+                    }))
                     .cursor_pointer()
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
+                    .when(!active, |el| el.hover(move |s| s.bg(rgb(hover_bg))))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
                     .child(label),
             );
@@ -263,14 +272,16 @@ impl LogsView {
 }
 
 impl Render for LogsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (entries_snapshot, file_len) = {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme_mode, entries_snapshot, file_len) = {
             let app = self.app.read(cx);
             (
+                app.theme_mode,
                 app.log_entries.clone(),
-                app.event_log.file_stamp().map(|(_, len)| len),
+                app.cached_log_stamp.map(|(_, len)| len),
             )
         };
+        let palette = ThemePalette::for_mode(theme_mode, window.appearance());
         let filtered = filter_entries(&entries_snapshot, self.filter);
         let can_copy = !filtered.is_empty();
         let can_clear = can_clear_logs(entries_snapshot.is_empty(), file_len, self.clearing);
@@ -293,15 +304,15 @@ impl Render for LogsView {
                 .p_6()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(BG_CARD))
+                .border_color(rgb(palette.border_subtle))
+                .bg(rgb(palette.bg_card))
                 .text_xs()
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(palette.text_muted))
                 .child(empty_state_copy(self.filter))
         } else {
             let mut rows = div().flex().flex_col().gap_1p5();
             for entry in &filtered {
-                let (lvl_text, lvl_fg, lvl_bg, lvl_border) = level_badge(entry.level);
+                let (lvl_text, lvl_fg, lvl_bg, lvl_border) = level_badge(entry.level, &palette);
                 let ts = format_timestamp_local(&entry.timestamp);
                 rows = rows.child(
                     div()
@@ -311,15 +322,20 @@ impl Render for LogsView {
                         .p_2p5()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .bg(rgb(BG_CARD))
+                        .border_color(rgb(palette.border_subtle))
+                        .bg(rgb(palette.bg_card))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
-                                .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(ts))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(ts),
+                                )
                                 .child(
                                     div()
                                         .px_1p5()
@@ -338,23 +354,23 @@ impl Render for LogsView {
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded_sm()
-                                        .bg(rgb(BG_MENU))
+                                        .bg(rgb(palette.bg_menu))
                                         .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .text_color(rgb(palette.text_secondary))
                                         .child(entry.source.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(palette.text_primary))
                                         .child(entry.action.clone()),
                                 ),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
+                                .text_color(rgb(palette.text_secondary))
                                 .child(entry.message.clone()),
                         ),
                 );
@@ -370,11 +386,11 @@ impl Render for LogsView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(BG_ROOT))
-            .text_color(rgb(TEXT_PRIMARY))
+            .bg(rgb(palette.bg_root))
+            .text_color(rgb(palette.text_primary))
             .p_4()
             .gap_3()
-            .child(self.render_filter_pills(cx))
+            .child(self.render_filter_pills(&palette, cx))
             .child(
                 div()
                     .id("logs-scroll-body")
@@ -384,7 +400,7 @@ impl Render for LogsView {
                     .child(list),
             )
             .when(self.confirming_clear, |el| {
-                el.child(self.render_clear_confirm_bar(cx))
+                el.child(self.render_clear_confirm_bar(&palette, cx))
             })
             .child(
                 div()
@@ -400,7 +416,7 @@ impl Render for LogsView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(palette.text_muted))
                                     .child(count_text),
                             )
                             .when_some(self.status_msg.as_ref(), |el, (is_err, msg)| {
@@ -408,9 +424,9 @@ impl Render for LogsView {
                                     div()
                                         .text_xs()
                                         .text_color(rgb(if *is_err {
-                                            TEXT_ERROR
+                                            palette.text_error
                                         } else {
-                                            TEXT_SUCCESS
+                                            palette.text_success
                                         }))
                                         .child(msg.clone()),
                                 )
@@ -421,32 +437,85 @@ impl Render for LogsView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(button_secondary("btn-logs-copy", "Copy", can_copy).when(
-                                can_copy,
-                                |el| {
-                                    el.on_click(cx.listener(|this, _, _, cx| this.copy_visible(cx)))
-                                },
-                            ))
-                            .child(button_secondary("btn-logs-clear", "Clear", can_clear).when(
-                                can_clear,
-                                |el| {
-                                    el.on_click(
-                                        cx.listener(|this, _, _, cx| this.request_clear(cx)),
-                                    )
-                                },
-                            ))
                             .child(
-                                button_secondary("btn-logs-refresh", "Refresh", !self.clearing)
-                                    .when(!self.clearing, |el| {
-                                        el.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                                button_secondary("btn-logs-copy", "Copy", can_copy, &palette).when(
+                                    can_copy,
+                                    |el| {
+                                        el.on_click(
+                                            cx.listener(|this, _, _, cx| this.copy_visible(cx)),
+                                        )
+                                    },
+                                ),
+                            )
+                            .child(
+                                button_secondary("btn-logs-clear", "Clear", can_clear, &palette)
+                                    .when(can_clear, |el| {
+                                        el.on_click(
+                                            cx.listener(|this, _, _, cx| this.request_clear(cx)),
+                                        )
                                     }),
                             )
-                            .child(button_secondary("btn-logs-close", "Close", true).on_click(
-                                cx.listener(|_, _, window, _| {
-                                    window.remove_window();
+                            .child(
+                                button_secondary(
+                                    "btn-logs-refresh",
+                                    "Refresh",
+                                    !self.clearing,
+                                    &palette,
+                                )
+                                .when(!self.clearing, |el| {
+                                    el.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                                 }),
-                            )),
+                            )
+                            .child(
+                                button_secondary("btn-logs-close", "Close", true, &palette)
+                                    .on_click(cx.listener(|_, _, window, _| {
+                                        window.remove_window();
+                                    })),
+                            ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_badge_resolves_distinct_light_and_dark_tokens() {
+        let light = ThemePalette::light();
+        let dark = ThemePalette::dark();
+
+        assert_eq!(
+            level_badge(LogLevel::Info, &light),
+            (
+                "INFO",
+                light.text_accent,
+                light.bg_menu,
+                light.border_subtle
+            )
+        );
+        assert_eq!(
+            level_badge(LogLevel::Warn, &light),
+            (
+                "WARN",
+                light.text_warn,
+                light.bg_warn_box,
+                light.border_warn
+            )
+        );
+        assert_eq!(
+            level_badge(LogLevel::Error, &dark),
+            (
+                "ERROR",
+                dark.text_error,
+                dark.bg_error_row,
+                dark.border_error
+            )
+        );
+        assert_ne!(
+            level_badge(LogLevel::Info, &light).1,
+            level_badge(LogLevel::Info, &dark).1
+        );
     }
 }

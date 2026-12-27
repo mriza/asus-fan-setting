@@ -12,36 +12,11 @@ use crate::app::{
     format_gpu_temp, manual_profile_label, FanSwitcherApp, MainModeChoice, MANUAL_PROFILE_OPTIONS,
 };
 use crate::logs_model::{latest_alert_level, LogFilter};
-use crate::update_modal::{
-    truncate_release_notes, UpdateModalState, MAX_RELEASE_NOTES_CHARS, RESTART_WARNING_COPY,
-};
+use crate::theme::ThemePalette;
+use crate::update_modal_view::render_update_modal;
+use crate::widgets::{button_danger, button_primary, button_secondary};
 
 actions!(asusfangui, [CloseWindow]);
-
-// Neutral dark slate palette legible across both dark and light desktop environments.
-pub(crate) const BG_ROOT: u32 = 0x181a1f;
-pub(crate) const BG_CARD: u32 = 0x22262e;
-pub(crate) const BG_CARD_ALT: u32 = 0x1d2027;
-pub(crate) const BG_MENU: u32 = 0x252a34;
-pub(crate) const BG_HOVER: u32 = 0x2e3440;
-pub(crate) const BG_BTN_SECONDARY: u32 = 0x2c313c;
-pub(crate) const BG_BTN_PRIMARY: u32 = 0x2563eb;
-pub(crate) const BG_BTN_PRIMARY_HOVER: u32 = 0x3b82f6;
-pub(crate) const BG_BTN_DANGER: u32 = 0xb91c1c;
-pub(crate) const BG_BTN_DANGER_HOVER: u32 = 0xdc2626;
-pub(crate) const BG_WARN_BOX: u32 = 0x2f2515;
-pub(crate) const BG_ERROR_ROW: u32 = 0x331b1e;
-pub(crate) const BORDER_SUBTLE: u32 = 0x323846;
-pub(crate) const BORDER_WARN: u32 = 0x92621a;
-pub(crate) const BORDER_ERROR: u32 = 0xb91c1c;
-pub(crate) const TEXT_PRIMARY: u32 = 0xf3f4f6;
-pub(crate) const TEXT_SECONDARY: u32 = 0xc5cad3;
-pub(crate) const TEXT_MUTED: u32 = 0x8e96a4;
-pub(crate) const TEXT_ACCENT: u32 = 0x60a5fa;
-pub(crate) const TEXT_WARN: u32 = 0xfbbf24;
-pub(crate) const TEXT_SUCCESS: u32 = 0x4ade80;
-pub(crate) const TEXT_ERROR: u32 = 0xf87171;
-const OVERLAY_SCRIM: u32 = 0x000000b8;
 
 const MAIN_MODE_RADIOS: [(MainModeChoice, &str, &str); 3] = [
     (
@@ -68,100 +43,37 @@ fn format_rpm(value: Option<i32>) -> String {
     }
 }
 
-pub(crate) fn button_primary(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let mut el = div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(BG_BTN_PRIMARY))
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(TEXT_PRIMARY))
-        .child(label);
-    if enabled {
-        el = el
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(BG_BTN_PRIMARY_HOVER)));
-    } else {
-        el = el.opacity(0.5);
-    }
-    el
-}
-
-pub(crate) fn button_secondary(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let mut el = div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
-        .bg(rgb(BG_BTN_SECONDARY))
-        .text_sm()
-        .text_color(rgb(TEXT_PRIMARY))
-        .child(label);
-    if enabled {
-        el = el.cursor_pointer().hover(|s| s.bg(rgb(BG_HOVER)));
-    } else {
-        el = el.opacity(0.5);
-    }
-    el
-}
-
-fn button_danger(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(BG_BTN_DANGER))
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(TEXT_PRIMARY))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(BG_BTN_DANGER_HOVER)))
-        .child(label)
-}
-
 impl FanSwitcherApp {
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_top_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover_bg = palette.bg_hover;
         div()
             .flex()
             .items_center()
             .justify_between()
             .pb_2()
             .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(palette.border_subtle))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
-                        img(ImageSource::Image(self.app_icon.clone()))
-                            .size(px(22.0))
-                            .rounded_sm(),
+                        img(ImageSource::Image(self.app_logotype.clone()))
+                            .w(px(74.0))
+                            .h(px(16.0)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("ASUS Fan Curve Switcher"),
+                            .text_color(rgb(palette.text_primary))
+                            .child("Fan Curve Switcher"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
+                            .text_color(rgb(palette.text_muted))
                             .child(format!("v{APP_VERSION}")),
                     ),
             )
@@ -172,12 +84,12 @@ impl FanSwitcherApp {
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_CARD))
+                    .border_color(rgb(palette.border_subtle))
+                    .bg(rgb(palette.bg_card))
                     .text_xs()
-                    .text_color(rgb(TEXT_SECONDARY))
+                    .text_color(rgb(palette.text_secondary))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -186,8 +98,13 @@ impl FanSwitcherApp {
             )
     }
 
-    fn render_tools_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tools_dropdown(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let initialized = self.status.initialized;
+        let hover_bg = palette.bg_hover;
         div()
             .id("tools-dropdown")
             .absolute()
@@ -196,8 +113,8 @@ impl FanSwitcherApp {
             .w(px(210.0))
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_MENU))
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_menu))
             .shadow_lg()
             .py_1()
             .flex()
@@ -211,9 +128,9 @@ impl FanSwitcherApp {
                     .px_3()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings_window(cx)))
                     .child("Settings…"),
             )
@@ -223,9 +140,9 @@ impl FanSwitcherApp {
                     .px_3()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(|this, _, _, cx| this.open_logs_window(None, cx)))
                     .child("View Logs…"),
             )
@@ -235,9 +152,9 @@ impl FanSwitcherApp {
                     .px_3()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_status(cx)))
                     .child("Refresh Status"),
             )
@@ -247,25 +164,29 @@ impl FanSwitcherApp {
                     .px_3()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(|this, _, _, cx| this.open_update_check(cx)))
                     .child("Check for Updates…"),
             )
-            .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
+            .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_subtle)))
             .child({
                 let mut item = div()
                     .id("menu-reset-factory")
                     .px_3()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(if initialized { TEXT_ERROR } else { TEXT_MUTED }))
+                    .text_color(rgb(if initialized {
+                        palette.text_error
+                    } else {
+                        palette.text_muted
+                    }))
                     .child("Reset to Factory Default");
                 if initialized && !self.busy {
                     item = item
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .hover(move |s| s.bg(rgb(hover_bg)))
                         .on_click(cx.listener(|this, _, _, cx| this.open_reset_confirm(cx)));
                 } else {
                     item = item.opacity(0.5);
@@ -274,7 +195,12 @@ impl FanSwitcherApp {
             })
     }
 
-    fn render_manual_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_manual_dropdown(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_bg = palette.bg_hover;
         let mut menu = div()
             .id("manual-profile-dropdown")
             .absolute()
@@ -283,8 +209,8 @@ impl FanSwitcherApp {
             .w(px(195.0))
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_MENU))
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_menu))
             .shadow_lg()
             .py_1()
             .flex()
@@ -309,10 +235,18 @@ impl FanSwitcherApp {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .bg(rgb(if selected { BG_HOVER } else { BG_MENU }))
-                    .text_color(rgb(if selected { TEXT_ACCENT } else { TEXT_PRIMARY }))
+                    .bg(rgb(if selected {
+                        palette.bg_hover
+                    } else {
+                        palette.bg_menu
+                    }))
+                    .text_color(rgb(if selected {
+                        palette.text_accent
+                    } else {
+                        palette.text_primary
+                    }))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_manual_profile(id, cx);
                     }))
@@ -323,7 +257,11 @@ impl FanSwitcherApp {
         menu
     }
 
-    fn render_telemetry_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_telemetry_card(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let hwmon_line = match &self.status.hwmon_path {
             Some(path) => format!("hwmon: {path}"),
             None => format!(
@@ -363,18 +301,18 @@ impl FanSwitcherApp {
             .p_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_CARD))
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_card))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
+                    .text_color(rgb(palette.text_muted))
                     .child(hwmon_line),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_SECONDARY))
+                    .text_color(rgb(palette.text_secondary))
                     .child(power_mode_line),
             )
             .child(
@@ -387,19 +325,22 @@ impl FanSwitcherApp {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(palette.text_primary))
                             .child(active_curve_line),
                     )
                     .when_some(alert, |row, level| {
                         let (label, fg, bg, border) = match level {
-                            LogLevel::Warn => {
-                                ("⚠ Warning · View Logs", TEXT_WARN, BG_WARN_BOX, BORDER_WARN)
-                            }
+                            LogLevel::Warn => (
+                                "⚠ Warning · View Logs",
+                                palette.text_warn,
+                                palette.bg_warn_box,
+                                palette.border_warn,
+                            ),
                             LogLevel::Error => (
                                 "⚠ Error · View Logs",
-                                TEXT_ERROR,
-                                BG_ERROR_ROW,
-                                BORDER_ERROR,
+                                palette.text_error,
+                                palette.bg_error_row,
+                                palette.border_error,
                             ),
                             LogLevel::Info => unreachable!(),
                         };
@@ -424,22 +365,26 @@ impl FanSwitcherApp {
                         )
                     }),
             )
-            .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
+            .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_subtle)))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .child(cpu_line),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(palette.text_primary))
                     .child(gpu_line),
             )
     }
 
-    fn render_uninitialized_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_uninitialized_body(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let enabled = !self.busy;
         div()
             .flex()
@@ -448,20 +393,33 @@ impl FanSwitcherApp {
             .p_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_CARD))
-            .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(
-                "Fan profiles are not set up yet. Click 'Setup Fan Profiles' to capture \
-                 factory values and generate Quiet, Balanced, and Performance curves.",
-            ))
-            .child(div().flex().justify_start().child(
-                button_primary("btn-setup", "Setup Fan Profiles", enabled).when(enabled, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| this.do_setup(cx)))
-                }),
-            ))
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_card))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_secondary))
+                    .child(
+                        "Fan profiles are not set up yet. Click 'Setup Fan Profiles' to capture \
+                         factory values and generate Quiet, Balanced, and Performance curves.",
+                    ),
+            )
+            .child(
+                div().flex().justify_start().child(
+                    button_primary("btn-setup", "Setup Fan Profiles", enabled, palette)
+                        .when(enabled, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| this.do_setup(cx)))
+                        }),
+                ),
+            )
     }
 
-    fn render_mode_radios(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_mode_radios(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_bg = palette.bg_hover;
         let manual_enabled = self.mode_choice == MainModeChoice::Manual && !self.busy;
         let selected_label = manual_profile_label(&self.manual_profile);
         let mut dropdown_btn = div()
@@ -472,19 +430,19 @@ impl FanSwitcherApp {
             .rounded_md()
             .border_1()
             .border_color(rgb(if self.manual_dropdown_open {
-                TEXT_ACCENT
+                palette.text_accent
             } else {
-                BORDER_SUBTLE
+                palette.border_subtle
             }))
-            .bg(rgb(BG_MENU))
+            .bg(rgb(palette.bg_menu))
             .flex()
             .items_center()
             .justify_between()
             .text_xs()
             .text_color(rgb(if manual_enabled {
-                TEXT_PRIMARY
+                palette.text_primary
             } else {
-                TEXT_MUTED
+                palette.text_muted
             }))
             .child(selected_label)
             .child("▾");
@@ -492,7 +450,7 @@ impl FanSwitcherApp {
         if manual_enabled {
             dropdown_btn = dropdown_btn
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .hover(move |s| s.bg(rgb(hover_bg)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -517,10 +475,18 @@ impl FanSwitcherApp {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgb(if selected { BG_CARD } else { BG_ROOT }))
+                    .bg(rgb(if selected {
+                        palette.bg_card
+                    } else {
+                        palette.bg_root
+                    }))
                     .border_1()
-                    .border_color(rgb(if selected { BG_BTN_PRIMARY } else { BG_ROOT }))
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .border_color(rgb(if selected {
+                        palette.bg_btn_primary
+                    } else {
+                        palette.bg_root
+                    }))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_mode_choice(choice, cx);
                     }))
@@ -535,16 +501,19 @@ impl FanSwitcherApp {
                                     .rounded_full()
                                     .border_1()
                                     .border_color(rgb(if selected {
-                                        TEXT_ACCENT
+                                        palette.text_accent
                                     } else {
-                                        TEXT_MUTED
+                                        palette.text_muted
                                     }))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .when(selected, |dot| {
                                         dot.child(
-                                            div().size(px(7.0)).rounded_full().bg(rgb(TEXT_ACCENT)),
+                                            div()
+                                                .size(px(7.0))
+                                                .rounded_full()
+                                                .bg(rgb(palette.text_accent)),
                                         )
                                     }),
                             )
@@ -552,9 +521,9 @@ impl FanSwitcherApp {
                                 div()
                                     .text_xs()
                                     .text_color(rgb(if selected {
-                                        TEXT_PRIMARY
+                                        palette.text_primary
                                     } else {
-                                        TEXT_SECONDARY
+                                        palette.text_secondary
                                     }))
                                     .child(label),
                             ),
@@ -573,12 +542,16 @@ impl FanSwitcherApp {
         container
     }
 
-    fn render_reset_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_reset_modal(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("reset-modal-scrim")
             .absolute()
             .inset_0()
-            .bg(rgba(OVERLAY_SCRIM))
+            .bg(rgba(palette.overlay_scrim))
             .flex()
             .items_center()
             .justify_center()
@@ -592,8 +565,8 @@ impl FanSwitcherApp {
                     .p_4()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_MENU))
+                    .border_color(rgb(palette.border_subtle))
+                    .bg(rgb(palette.bg_menu))
                     .shadow_lg()
                     .flex()
                     .flex_col()
@@ -602,284 +575,38 @@ impl FanSwitcherApp {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(palette.text_primary))
                             .child("Confirm Reset"),
                     )
-                    .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(
-                        "Restore fan curves to Factory Default and remove active \
-                         configuration? You will need to run Setup again before applying \
-                         custom profiles.",
-                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.text_secondary))
+                            .child(
+                                "Restore fan curves to Factory Default and remove active \
+                                 configuration? You will need to run Setup again before applying \
+                                 custom profiles.",
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
                             .justify_end()
                             .gap_2()
                             .child(
-                                button_secondary("btn-reset-cancel", "Cancel", true)
+                                button_secondary("btn-reset-cancel", "Cancel", true, palette)
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_reset(cx))),
                             )
                             .child(
-                                button_danger("btn-reset-confirm", "Reset to Factory Default")
-                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_reset(cx))),
+                                button_danger(
+                                    "btn-reset-confirm",
+                                    "Reset to Factory Default",
+                                    palette,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.confirm_reset(cx))),
                             ),
                     ),
             )
-    }
-
-    fn render_update_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut card = div()
-            .w_full()
-            .p_4()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_MENU))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap_3();
-
-        match &self.update_modal {
-            UpdateModalState::Hidden => {}
-            UpdateModalState::Checking => {
-                card = card
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Check for Updates"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child("Checking GitHub Releases for updates…"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(button_secondary("btn-update-check", "Check Update", false))
-                            .child(
-                                button_secondary("btn-update-cancel", "Cancel", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
-                                ),
-                            ),
-                    );
-            }
-            UpdateModalState::UpToDate { current } => {
-                card = card
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("You Are Up to Date"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_SUCCESS))
-                            .child(format!("You are up to date (v{current}).")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button_secondary("btn-update-check", "Check Update", true)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
-                                    ),
-                            )
-                            .child(
-                                button_secondary("btn-update-close", "Close", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
-                                ),
-                            ),
-                    );
-            }
-            UpdateModalState::Ahead { current, latest } => {
-                card = card
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Development Version"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(format!(
-                                "Running newer/development version (v{current}; latest release is \
-                                 v{latest})."
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button_secondary("btn-update-check", "Check Update", true)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
-                                    ),
-                            )
-                            .child(
-                                button_secondary("btn-update-close", "Close", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
-                                ),
-                            ),
-                    );
-            }
-            UpdateModalState::Available { info } => {
-                let version_line = format!("v{} → v{}", info.current_version, info.latest_version);
-                let notes = truncate_release_notes(&info.release_notes, MAX_RELEASE_NOTES_CHARS);
-                let url = info.release_url.clone();
-                let url_display = url.clone();
-
-                card = card
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Update Available"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_ACCENT))
-                            .child(version_line),
-                    )
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .bg(rgb(BG_CARD))
-                            .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(notes),
-                    )
-                    .child(
-                        div()
-                            .id("link-release-notes")
-                            .text_xs()
-                            .text_color(rgb(TEXT_ACCENT))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(TEXT_PRIMARY)))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.open_url(&url);
-                            }))
-                            .child(url_display),
-                    )
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(BORDER_WARN))
-                            .bg(rgb(BG_WARN_BOX))
-                            .text_xs()
-                            .text_color(rgb(TEXT_WARN))
-                            .child(RESTART_WARNING_COPY),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button_secondary("btn-update-check", "Check Update", true)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
-                                    ),
-                            )
-                            .child(
-                                button_primary("btn-update-now", "Update Now", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.confirm_update(cx)),
-                                ),
-                            )
-                            .child(
-                                button_secondary("btn-update-close", "Close", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
-                                ),
-                            ),
-                    );
-            }
-            UpdateModalState::Updating { target_version } => {
-                card = card
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("Updating to v{target_version}…")),
-                    )
-                    .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(
-                        "Downloading, verifying SHA-256 checksum, replacing binaries, \
-                         and restarting asus-fan-watch.service. The app will restart \
-                         automatically when finished.",
-                    ));
-            }
-            UpdateModalState::Error { message } => {
-                card = card
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_ERROR))
-                            .child("Update Error"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(message.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button_secondary("btn-update-check", "Check Update", true)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_update_check(cx)),
-                                    ),
-                            )
-                            .child(
-                                button_secondary("btn-update-close", "Close", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.close_update_modal(cx)),
-                                ),
-                            ),
-                    );
-            }
-        }
-
-        div()
-            .id("update-modal-scrim")
-            .absolute()
-            .inset_0()
-            .bg(rgba(OVERLAY_SCRIM))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(card)
     }
 }
 
@@ -893,9 +620,16 @@ impl MainWindowView {
     pub fn new(
         app: Entity<FanSwitcherApp>,
         focus_handle: FocusHandle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |this, _, cx| {
+            // FanSwitcherApp renders the themed body, so notify it directly on OS theme switches.
+            this.app.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        })
+        .detach();
         Self { app, focus_handle }
     }
 }
@@ -916,7 +650,8 @@ impl Render for MainWindowView {
 }
 
 impl Render for FanSwitcherApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = ThemePalette::for_mode(self.theme_mode, window.appearance());
         let initialized = self.status.initialized;
         let can_apply = initialized && !self.busy;
 
@@ -929,11 +664,11 @@ impl Render for FanSwitcherApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(BG_ROOT))
-            .text_color(rgb(TEXT_PRIMARY))
+            .bg(rgb(palette.bg_root))
+            .text_color(rgb(palette.text_primary))
             .p_4()
             .gap_3()
-            .child(self.render_top_bar(cx))
+            .child(self.render_top_bar(&palette, cx))
             .child(
                 div()
                     .id("main-scroll-body")
@@ -943,18 +678,18 @@ impl Render for FanSwitcherApp {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(self.render_telemetry_card(cx))
+                    .child(self.render_telemetry_card(&palette, cx))
                     .when(!initialized, |el| {
-                        el.child(self.render_uninitialized_body(cx))
+                        el.child(self.render_uninitialized_body(&palette, cx))
                     })
                     .when(initialized, |el| {
                         el.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(palette.text_muted))
                                 .child("Choose a fan mode and click Apply:"),
                         )
-                        .child(self.render_mode_radios(cx))
+                        .child(self.render_mode_radios(&palette, cx))
                     }),
             )
             .child(
@@ -967,7 +702,11 @@ impl Render for FanSwitcherApp {
                         self.feedback.as_ref(),
                         |el, (is_err, msg)| {
                             el.text_xs()
-                                .text_color(rgb(if *is_err { TEXT_ERROR } else { TEXT_SUCCESS }))
+                                .text_color(rgb(if *is_err {
+                                    palette.text_error
+                                } else {
+                                    palette.text_success
+                                }))
                                 .child(msg.clone())
                         },
                     ))
@@ -978,33 +717,37 @@ impl Render for FanSwitcherApp {
                             .items_center()
                             .gap_2()
                             .when(initialized, |row| {
-                                row.child(button_primary("btn-apply", "Apply", can_apply).when(
-                                    can_apply,
-                                    |btn| {
-                                        btn.on_click(
-                                            cx.listener(|this, _, _, cx| this.apply_choice(cx)),
-                                        )
-                                    },
-                                ))
+                                row.child(
+                                    button_primary("btn-apply", "Apply", can_apply, &palette).when(
+                                        can_apply,
+                                        |btn| {
+                                            btn.on_click(
+                                                cx.listener(|this, _, _, cx| this.apply_choice(cx)),
+                                            )
+                                        },
+                                    ),
+                                )
                             })
-                            .child(button_secondary("btn-close", "Close", true).on_click(
-                                cx.listener(|_, _, window, _| {
-                                    window.remove_window();
-                                }),
-                            )),
+                            .child(
+                                button_secondary("btn-close", "Close", true, &palette).on_click(
+                                    cx.listener(|_, _, window, _| {
+                                        window.remove_window();
+                                    }),
+                                ),
+                            ),
                     ),
             )
             .when(self.tools_menu_open, |el| {
-                el.child(deferred(self.render_tools_dropdown(cx)))
+                el.child(deferred(self.render_tools_dropdown(&palette, cx)))
             })
             .when(self.manual_dropdown_open, |el| {
-                el.child(deferred(self.render_manual_dropdown(cx)))
+                el.child(deferred(self.render_manual_dropdown(&palette, cx)))
             })
             .when(self.confirm_reset_open, |el| {
-                el.child(self.render_reset_modal(cx))
+                el.child(self.render_reset_modal(&palette, cx))
             })
             .when(self.update_modal.is_visible(), |el| {
-                el.child(self.render_update_modal(cx))
+                el.child(render_update_modal(self, &palette, cx))
             })
     }
 }

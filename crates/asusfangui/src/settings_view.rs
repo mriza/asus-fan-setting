@@ -39,12 +39,45 @@ use crate::settings_store::{
     save_settings, GuiSettings, ThemeMode, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
     POLL_PRESETS,
 };
-use crate::views::{
-    button_primary, button_secondary, CloseWindow, BG_BTN_PRIMARY, BG_CARD, BG_CARD_ALT,
-    BG_ERROR_ROW, BG_HOVER, BG_MENU, BG_ROOT, BG_WARN_BOX, BORDER_ERROR, BORDER_SUBTLE,
-    BORDER_WARN, TEXT_ACCENT, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS,
-    TEXT_WARN,
-};
+use crate::theme::ThemePalette;
+use crate::views::CloseWindow;
+
+// Temporary adapter until Task 7 replaces settings_view.rs with settings/.
+const LEGACY_DARK: ThemePalette = ThemePalette::dark();
+const BG_BTN_PRIMARY: u32 = LEGACY_DARK.bg_btn_primary;
+const BG_CARD: u32 = LEGACY_DARK.bg_card;
+const BG_CARD_ALT: u32 = LEGACY_DARK.bg_card_alt;
+const BG_ERROR_ROW: u32 = LEGACY_DARK.bg_error_row;
+const BG_HOVER: u32 = LEGACY_DARK.bg_hover;
+const BG_MENU: u32 = LEGACY_DARK.bg_menu;
+const BG_ROOT: u32 = LEGACY_DARK.bg_root;
+const BG_WARN_BOX: u32 = LEGACY_DARK.bg_warn_box;
+const BORDER_ERROR: u32 = LEGACY_DARK.border_error;
+const BORDER_SUBTLE: u32 = LEGACY_DARK.border_subtle;
+const BORDER_WARN: u32 = LEGACY_DARK.border_warn;
+const TEXT_ACCENT: u32 = LEGACY_DARK.text_accent;
+const TEXT_ERROR: u32 = LEGACY_DARK.text_error;
+const TEXT_MUTED: u32 = LEGACY_DARK.text_muted;
+const TEXT_PRIMARY: u32 = LEGACY_DARK.text_primary;
+const TEXT_SECONDARY: u32 = LEGACY_DARK.text_secondary;
+const TEXT_SUCCESS: u32 = LEGACY_DARK.text_success;
+const TEXT_WARN: u32 = LEGACY_DARK.text_warn;
+
+fn button_primary(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::button_primary(id, label, enabled, &LEGACY_DARK)
+}
+
+fn button_secondary(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::button_secondary(id, label, enabled, &LEGACY_DARK)
+}
 
 const PROFILE_PILLS: [(&str, &str); 6] = [
     ("factory", "Factory"),

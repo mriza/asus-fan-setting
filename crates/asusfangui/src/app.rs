@@ -599,7 +599,7 @@ impl FanSwitcherApp {
             cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window, cx);
-                MainWindowView::new(app_entity, focus_handle, cx)
+                MainWindowView::new(app_entity, focus_handle, window, cx)
             })
         });
         cx.spawn(async move |weak, cx| {
@@ -803,7 +803,7 @@ impl FanSwitcherApp {
             cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window, cx);
-                LogsView::new(app_entity, filter, focus_handle, cx)
+                LogsView::new(app_entity, filter, focus_handle, window, cx)
             })
         });
         cx.spawn(async move |weak, cx| {

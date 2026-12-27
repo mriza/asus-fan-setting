@@ -12,5 +12,6 @@ pub mod tray;
 mod tray_menu;
 pub mod tray_model;
 pub mod update_modal;
+mod update_modal_view;
 pub mod views;
 pub mod widgets;
