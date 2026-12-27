@@ -5,6 +5,40 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-27
+
+### Added
+- **Live `Follow System`, `Light`, and `Dark` theme modes (ASUS Corporate Blue `#00539B` ambience):**
+  - Added `crates/asusfangui/src/theme.rs` (`ResolvedTheme`, `resolve_theme`, and 34 Light/Dark semantic tokens in `ThemePalette`) and `crates/asusfangui/src/widgets.rs` (`button_primary`, `button_secondary`, `button_danger`, `stepper_button`) powered by GPUI `0.3`'s native XDG Desktop Portal `WindowAppearance` events with zero new Cargo crates.
+  - Separated `text_on_accent` (`#FFFFFF`) from body text so primary/danger buttons, active tabs/pills, checkboxes, and selected curve handles stay high-contrast in both themes.
+  - Added backward-compatible `theme` (`#[serde(default)]`, `SETTINGS_SCHEMA_VERSION = 1`) to `GuiSettings` in `settings.json` and an **Appearance** card with live system-theme status hint in `Settings → General`.
+- **Unified ASUS Corporate Blue (`#00539B`) brand assets:**
+  - Added `assets/asus-icon.png` (`128×128` 8-bit RGBA squircle `#00539B` with centered `#FFFFFF` ASUS wordmark and transparent corners) for the desktop launcher, window icon, and system tray.
+  - Added `assets/asus-logotype.png` (`256×56` 8-bit RGBA `#00539B` wordmark with transparent surroundings) for the main window header (`[ASUS] Fan Curve Switcher v0.7.0`).
+- Added `root_prefix` symlink-safety integration test (`packaging_tests.rs`) and `O_NONBLOCK` FIFO rejection test (`settings/curves_tab.rs`).
+
+### Changed
+- **Modularized oversized GUI modules:**
+  - Replaced monolithic `settings_view.rs` with `crates/asusfangui/src/settings/{mod.rs, general_tab.rs, curves_tab.rs, curve_canvas_view.rs}`.
+  - Extracted `backend.rs`, `theme.rs`, `widgets.rs`, `tray_menu.rs`, and `update_modal_view.rs`.
+- **Deduplication & hot-path I/O reductions:**
+  - Extracted `crates/asus-fan-core/src/command.rs` and `fs_util.rs` (`parse_pwm_channel`, `FileLockGuard`, `atomic_write_0644`), moved `factory_reference_polyline` to `curve_canvas.rs`, and merged `DryRunActionPayload` in `asusfanctl/src/lib.rs`.
+  - Consolidated fan RPM reads into a single `read_fan_sensors` pass in `controller.rs::status()`, CPU+iGPU reads into a single `/sys/class/hwmon` scan in `sensors.rs`, and RFC 3339 parsing into one pass in `event_log.rs::format_timestamp_local`.
+  - Replaced per-frame `event_log.file_stamp()` syscalls in `logs_view.rs` with `cached_log_stamp`, and added a `curves_revision` guard in `settings/mod.rs` to skip cloning `StatusPayload` on unchanged telemetry ticks.
+- Updated `install.sh` and `.github/workflows/release.yml` to stage and install `assets/asus-icon.png` (keeping legacy `asus-rog.png` cleanup in `uninstall.sh`).
+- Updated `mutate.rs` and `verify/ledger.tsv` to `0.7.0` covering all 7 new source files (`13` mutations, `survived=0`).
+
+### Security & Fixed
+- **Privilege drop in `install.sh` for `${target_home}`:** streamed `asusfangui`, `assets/asus-icon.png`, and rendered `asusfangui.desktop` over stdin into unprivileged `run_as_target_user` (`runuser`/`sudo -u "$target_user"`), removed all root `chown` calls inside `${target_home}`, and added unprivileged `hicolor` mtime touch + `kbuildsycoca6`/`kbuildsycoca5 --noincremental` refresh for KDE Plasma icon updates.
+- Replaced 11 ad-hoc `mpsc` polling loops with disconnect-safe `spawn_blocking_task` / `await_blocking_task` in `backend.rs` so worker panics or disconnects deterministically clear `busy`, `saving`, `clearing`, and `UpdateModalState::Checking`/`Updating`.
+- Hardened profile import (`read_import_file_bounded`) with `O_NONBLOCK` + `fstat` regular-file verification before reading to prevent FIFO hangs.
+- Hardened `command.rs` (`MAX_CLI_OUTPUT_BYTES = 64 KiB`, lossy UTF-8 decoding, `mpsc::sync_channel` + `recv_timeout`) so truncated multi-byte UTF-8 is preserved and exited parents with grandchild stdout FDs cannot hang past timeout.
+- Hardened `tray.rs` & `main.rs`: `NameOwnerChanged` stream termination triggers `WatcherLost`, `--minimized` startup retries transient SNI registration errors until deadline, `TrayHandle::shutdown` is bounded to `500 ms`, early `--minimized`-aware `probe_or_present_existing_instance` runs before `FanSwitcherApp::new`, and `icon_theme_path` checks `.is_dir()`.
+- Hardened `watcher.rs` (interruptible `1s..=30s` reconnect backoff reset only after healthy uptime, max coalesce deadline `(debounce * 4).min(2s)`, `pid > 0` guard in `terminate_child`), `state.rs::clear_active_state` (propagates non-`NotFound` errors), `curve_editor::format_save_profile_feedback` (rejects `"ok": false`), and `app.rs::apply_telemetry_into` (syncs external CLI changes without clobbering unapplied GUI selections).
+
+### Removed
+- Deleted legacy `assets/asus-rog.png`, monolithic `crates/asusfangui/src/settings_view.rs`, and dead helpers (`app::MODE_OPTIONS`, `app::build_curve_preview_rows`, `logs_model::format_timestamp_short`).
+
 ## [0.6.2] - 2026-12-26
 
 ### Added

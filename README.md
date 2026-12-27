@@ -93,7 +93,7 @@ less install.sh && chmod +x install.sh && ./install.sh
 curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash
 ```
 
-To install a specific version tag, set `ASUS_FAN_VERSION=v0.6.2`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
+To install a specific version tag, set `ASUS_FAN_VERSION=v0.7.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
 
 ### Installed File Layout (Root vs. User-Space)
 
@@ -106,12 +106,12 @@ To install a specific version tag, set `ASUS_FAN_VERSION=v0.6.2`. When building 
   - `~/.local/bin/asusfangui`
   - `~/.local/share/icons/hicolor/128x128/apps/asusfangui.png`
   - `~/.local/share/applications/asusfangui.desktop` (with resolved absolute `Exec=` and `Icon=` paths)
-  - `~/.config/asusfangui/settings.json` (or `$XDG_CONFIG_HOME/asusfangui/settings.json`, storing user polling interval and system tray preferences)
+  - `~/.config/asusfangui/settings.json` (or `$XDG_CONFIG_HOME/asusfangui/settings.json`, storing user theme preference (`Follow System`/`Light`/`Dark`), polling interval, and system tray preferences)
   - `~/.config/autostart/asusfangui.desktop` (optional, created only when autostart is enabled in **Settings → General**, launching `asusfangui --minimized`)
 
 ### Updating & Migrating from Python v1/v2
 
-- **In-app updates (`v0.3.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update`, which verifies `install.sh` against `SHA256SUMS.txt` and executes `install.sh --from-updater` before automatically restarting `asusfangui`. If an update fails mid-replace, `install.sh` attempts to restart `asus-fan-watch.service` so fan drift protection stays active.
+- **In-app updates (`v0.3.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update`, which verifies `install.sh` against `SHA256SUMS.txt` and executes `install.sh --from-updater` before automatically restarting `asusfangui`. `install.sh` drops privileges to your user account for all `~/.local/` writes and refreshes desktop/icon caches (including KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `install.sh` attempts to restart `asus-fan-watch.service` so fan drift protection stays active.
 - **Upgrading from Python v2 (`asus-fan-ctl` / `asus-fan-switcher`):** `install.sh` stops `asus-fan-watch.service`, removes old Python modules, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, and **preserves your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json` — no re-setup required!).
 - **Upgrading from legacy v1:** `install.sh` disables legacy units, archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/`, and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
 
@@ -177,7 +177,7 @@ ldd target/release/asusfanctl
 
 ## Roadmap
 
-- Both planned Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish) and Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal) milestones are now shipped.
+- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), and `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening).
 
 ## Documentation & Community
 
