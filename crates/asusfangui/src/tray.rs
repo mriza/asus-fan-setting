@@ -282,43 +282,44 @@ async fn connect_session() -> zbus::Result<Connection> {
     connect_session_with_timeout(DBUS_METHOD_TIMEOUT).await
 }
 
-/// Probe for an already-running instance over session D-Bus and ask it to present its window.
+/// Probe for an already-running instance over session D-Bus.
 ///
-/// Returns `true` only when an existing instance answers `Present`.
-pub fn probe_or_present_existing_instance() -> bool {
+/// When `minimized` is `true`, queries `NameHasOwner` for `SINGLE_INSTANCE_BUS_NAME` without
+/// calling `Present`. Otherwise, calls `Present` and returns `true` only when an existing
+/// instance answers.
+pub fn probe_or_present_existing_instance(minimized: bool) -> bool {
     block_on(async {
         let Ok(conn) = connect_session_with_timeout(PROBE_TIMEOUT).await else {
             return false;
         };
-        let present_ok = conn
-            .call_method(
-                Some(SINGLE_INSTANCE_BUS_NAME),
-                SINGLE_INSTANCE_OBJECT_PATH,
-                Some(SINGLE_INSTANCE_BUS_NAME),
-                "Present",
-                &(),
-            )
-            .await
-            .is_ok();
+        let found = if minimized {
+            bus_name_has_owner(&conn, SINGLE_INSTANCE_BUS_NAME).await
+        } else {
+            call_present_on_existing(&conn, false).await
+        };
         let _ = conn.close().await;
-        present_ok
+        found
     })
 }
 
-async fn watcher_has_owner(conn: &Connection) -> bool {
+async fn bus_name_has_owner(conn: &Connection, name: &str) -> bool {
     let reply = conn
         .call_method(
             Some(DBUS_BUS_NAME),
             DBUS_OBJECT_PATH,
             Some(DBUS_BUS_NAME),
             "NameHasOwner",
-            &(WATCHER_BUS_NAME,),
+            &(name,),
         )
         .await;
     match reply {
         Ok(msg) => msg.body().deserialize::<bool>().unwrap_or(false),
         Err(_) => false,
     }
+}
+
+async fn watcher_has_owner(conn: &Connection) -> bool {
+    bus_name_has_owner(conn, WATCHER_BUS_NAME).await
 }
 
 async fn register_status_notifier_item(conn: &Connection) -> bool {
@@ -340,8 +341,8 @@ async fn register_status_notifier_item(conn: &Connection) -> bool {
     }
 }
 
-async fn call_present_on_existing(conn: &Connection) {
-    if let Err(err) = conn
+async fn call_present_on_existing(conn: &Connection, log_err: bool) -> bool {
+    match conn
         .call_method(
             Some(SINGLE_INSTANCE_BUS_NAME),
             SINGLE_INSTANCE_OBJECT_PATH,
@@ -351,7 +352,13 @@ async fn call_present_on_existing(conn: &Connection) {
         )
         .await
     {
-        eprintln!("asusfangui: failed to present existing instance: {err}");
+        Ok(_) => true,
+        Err(err) => {
+            if log_err {
+                eprintln!("asusfangui: failed to present existing instance: {err}");
+            }
+            false
+        }
     }
 }
 
@@ -533,7 +540,7 @@ fn run_tray_thread(
 
     if !owns_name {
         if !minimized {
-            block_on(call_present_on_existing(&conn));
+            block_on(call_present_on_existing(&conn, true));
         }
         let _ = block_on(conn.close());
         let _ = init_tx.send(InitResult::AlreadyRunning);

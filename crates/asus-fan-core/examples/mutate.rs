@@ -277,8 +277,10 @@ const LEDGER_ROWS: &[LedgerRow] = &[
 ];
 
 const CORE_ADAPTER_FILES: &[&str] = &[
+    "crates/asus-fan-core/src/command.rs",
     "crates/asus-fan-core/src/error.rs",
     "crates/asus-fan-core/src/event_log.rs",
+    "crates/asus-fan-core/src/fs_util.rs",
     "crates/asus-fan-core/src/lib.rs",
     "crates/asus-fan-core/src/sensors.rs",
     "crates/asus-fan-core/src/watcher.rs",
@@ -289,6 +291,7 @@ const CORE_ADAPTER_FILES: &[&str] = &[
 const GUI_WAIVER_FILES: &[&str] = &[
     "crates/asusfangui/src/app.rs",
     "crates/asusfangui/src/autostart.rs",
+    "crates/asusfangui/src/backend.rs",
     "crates/asusfangui/src/curve_canvas.rs",
     "crates/asusfangui/src/curve_editor.rs",
     "crates/asusfangui/src/lib.rs",
@@ -300,10 +303,14 @@ const GUI_WAIVER_FILES: &[&str] = &[
     "crates/asusfangui/src/settings/general_tab.rs",
     "crates/asusfangui/src/settings/mod.rs",
     "crates/asusfangui/src/settings_store.rs",
+    "crates/asusfangui/src/theme.rs",
     "crates/asusfangui/src/tray.rs",
+    "crates/asusfangui/src/tray_menu.rs",
     "crates/asusfangui/src/tray_model.rs",
     "crates/asusfangui/src/update_modal.rs",
+    "crates/asusfangui/src/update_modal_view.rs",
     "crates/asusfangui/src/views.rs",
+    "crates/asusfangui/src/widgets.rs",
     "desktop/asusfangui.desktop.in",
 ];
 

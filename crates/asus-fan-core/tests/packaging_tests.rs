@@ -1179,3 +1179,100 @@ fn install_sh_drops_privileges_for_home_and_removes_root_chown() {
         "uninstall.sh must continue removing legacy asus-rog.png"
     );
 }
+
+#[test]
+fn root_prefix_install_replaces_user_symlinks_without_following_canary() {
+    let root = repo_root();
+    let (user, home) = current_user_and_home();
+    let tmp = TempDir::new().unwrap();
+    let payload_dir = tmp.path().join("staged_payload");
+    let test_root = tmp.path().join("test_root");
+    let mock_bin = tmp.path().join("mock_bin");
+    let sys_log = tmp.path().join("sys.log");
+
+    fs::create_dir_all(payload_dir.join("systemd")).unwrap();
+    fs::create_dir_all(payload_dir.join("desktop")).unwrap();
+    fs::create_dir_all(payload_dir.join("assets")).unwrap();
+    write_executable(
+        &payload_dir.join("asusfanctl"),
+        "#!/bin/sh\necho '{\"ok\":true}'\n",
+    );
+    write_executable(&payload_dir.join("asusfangui"), "#!/bin/sh\nexit 0\n");
+    for unit in [
+        "asus-fan-boot.service",
+        "asus-fan-wake.service",
+        "asus-fan-watch.service",
+    ] {
+        fs::copy(
+            root.join("systemd").join(unit),
+            payload_dir.join("systemd").join(unit),
+        )
+        .unwrap();
+    }
+    fs::copy(
+        root.join("desktop/asusfangui.desktop.in"),
+        payload_dir.join("desktop/asusfangui.desktop.in"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("assets/asus-icon.png"),
+        payload_dir.join("assets/asus-icon.png"),
+    )
+    .unwrap();
+
+    let canary = tmp.path().join("canary.txt");
+    let canary_content = "CANARY_MUST_REMAIN_UNTOUCHED\n";
+    fs::write(&canary, canary_content).unwrap();
+
+    let target_home = test_root.join(home.trim_start_matches('/'));
+    let destinations = [
+        target_home.join(".local/bin/asusfangui"),
+        target_home.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"),
+        target_home.join(".local/share/applications/asusfangui.desktop"),
+    ];
+    for dest in &destinations {
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&canary, dest).unwrap();
+    }
+
+    write_executable(
+        &mock_bin.join("uname"),
+        "#!/usr/bin/env bash\nif [[ \"${1:-}\" == \"-m\" ]]; then echo x86_64; else /usr/bin/uname \"$@\"; fi\n",
+    );
+    setup_mock_systemctl_and_visudo(&mock_bin, &sys_log, false);
+
+    let out = Command::new("bash")
+        .arg(root.join("install.sh"))
+        .arg("--payload-dir")
+        .arg(&payload_dir)
+        .env("PATH", path_with_mock(&mock_bin))
+        .env("ASUS_FAN_TEST_ROOT", &test_root)
+        .env("TARGET_USER", &user)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "install.sh --payload-dir failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_eq!(
+        fs::read_to_string(&canary).unwrap(),
+        canary_content,
+        "canary file outside .local/ must remain untouched"
+    );
+    for dest in &destinations {
+        let meta = fs::symlink_metadata(dest).unwrap();
+        assert!(
+            !meta.file_type().is_symlink(),
+            "destination must no longer be a symlink: {}",
+            dest.display()
+        );
+        assert!(
+            meta.file_type().is_file(),
+            "destination must be a regular file: {}",
+            dest.display()
+        );
+    }
+}

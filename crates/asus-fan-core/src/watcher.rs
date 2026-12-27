@@ -401,7 +401,6 @@ impl FanWatcher {
                             *slot = Some(child);
                         }
 
-                        let mut saw_output = false;
                         let reader = BufReader::new(stdout);
                         for line in reader.lines() {
                             if listener_stop.load(Ordering::Acquire) {
@@ -409,7 +408,6 @@ impl FanWatcher {
                             }
                             match line {
                                 Ok(text) if !text.trim().is_empty() => {
-                                    saw_output = true;
                                     listener_pending.store(true, Ordering::Release);
                                     let (lock, cvar) = &*listener_wake;
                                     let mut awakened =
@@ -430,7 +428,7 @@ impl FanWatcher {
                             terminate_child(&mut child);
                         }
 
-                        if saw_output || started.elapsed() >= DBUS_HEALTHY_RESET_AFTER {
+                        if started.elapsed() >= DBUS_HEALTHY_RESET_AFTER {
                             saw_healthy_run = true;
                             backoff = DBUS_BACKOFF_INITIAL;
                             warned = false;

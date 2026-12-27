@@ -15,7 +15,7 @@ fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         cx.bind_keys([KeyBinding::new("escape", CloseWindow, None)]);
 
-        if probe_or_present_existing_instance() {
+        if probe_or_present_existing_instance(minimized) {
             cx.quit();
             return;
         }

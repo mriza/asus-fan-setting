@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub(crate) const MAX_CLI_OUTPUT_BYTES: u64 = 64 * 1024;
@@ -13,8 +14,8 @@ fn exited_from_sigpipe(status: ExitStatus) -> bool {
 
 /// Run a read-only CLI command, capturing at most `max_bytes` of stdout within `timeout`.
 ///
-/// On timeout or wait failure, kills and reaps the direct child without joining the stdout
-/// reader thread so a grandchild retaining the inherited stdout FD cannot block the caller.
+/// On timeout, wait failure, or an exited parent whose grandchild retains the inherited stdout FD
+/// past `timeout`, returns `None` without blocking on the stdout reader thread.
 pub(crate) fn run_command_with_timeout(
     program: &str,
     args: &[&str],
@@ -29,19 +30,22 @@ pub(crate) fn run_command_with_timeout(
         .spawn()
         .ok()?;
     let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = stdout.take(max_bytes).read_to_string(&mut buf);
-        buf
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(max_bytes).read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
     });
 
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let out = reader.join().unwrap_or_default();
-                let truncated = out.len() as u64 >= max_bytes;
-                let trimmed = out.trim();
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let bytes = rx.recv_timeout(remaining).ok()?;
+                let truncated = bytes.len() as u64 >= max_bytes;
+                let decoded = String::from_utf8_lossy(&bytes);
+                let trimmed = decoded.trim();
                 let ok = status.success() || (truncated && exited_from_sigpipe(status));
                 return (ok && !trimmed.is_empty()).then(|| trimmed.to_string());
             }
@@ -84,15 +88,27 @@ mod tests {
         let started = Instant::now();
         let out = run_command_with_timeout(
             "sh",
-            &["-c", "(sleep 5) & sleep 5"],
-            Duration::from_millis(100),
+            &["-c", "(sleep 5) & exit 0"],
+            Duration::from_millis(150),
             MAX_CLI_OUTPUT_BYTES,
         );
         let elapsed = started.elapsed();
         assert_eq!(out, None);
         assert!(
             elapsed < Duration::from_secs(1),
-            "timed-out command blocked on grandchild stdout FD for {elapsed:?}"
+            "exited command blocked on grandchild stdout FD for {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn run_command_with_timeout_handles_multibyte_utf8_truncation() {
+        // "aé" is 3 bytes (0x61, 0xC3, 0xA9); truncating at 2 bytes splits 'é'.
+        let out = run_command_with_timeout(
+            "sh",
+            &["-c", "printf 'a\\303\\251'"],
+            Duration::from_secs(5),
+            2,
+        );
+        assert_eq!(out.as_deref(), Some("a\u{FFFD}"));
     }
 }
