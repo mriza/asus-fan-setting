@@ -366,8 +366,16 @@ run_privileged_install() {
     if command -v update-desktop-database &>/dev/null; then
         run_as_target_user "$target_user" update-desktop-database "${target_home}/.local/share/applications" &>/dev/null || true
     fi
+    run_as_target_user "$target_user" touch -c "${target_home}/.local/share/icons/hicolor" &>/dev/null || true
     if command -v gtk-update-icon-cache &>/dev/null; then
         run_as_target_user "$target_user" gtk-update-icon-cache -f -t "${target_home}/.local/share/icons/hicolor" &>/dev/null || true
+    fi
+    if [[ -z "$root_prefix" ]]; then
+        if command -v kbuildsycoca6 &>/dev/null; then
+            run_as_target_user "$target_user" kbuildsycoca6 --noincremental &>/dev/null || true
+        elif command -v kbuildsycoca5 &>/dev/null; then
+            run_as_target_user "$target_user" kbuildsycoca5 --noincremental &>/dev/null || true
+        fi
     fi
 
     # 4. State preservation & legacy Python v1/v2 cleanup
