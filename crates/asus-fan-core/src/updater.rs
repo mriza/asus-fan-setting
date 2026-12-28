@@ -585,6 +585,11 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckResult, 
     })
 }
 
+fn is_regular_extracted_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
 fn validate_sudo_user(sudo_user: &str) -> Result<(), AsusFanError> {
     if sudo_user.trim().is_empty()
         || sudo_user != sudo_user.trim()
@@ -644,7 +649,7 @@ pub fn run_self_update_via_installer(
     )?;
 
     let installer_bin = extracted_dir.join("asusfanctl");
-    if !installer_bin.is_file() {
+    if !is_regular_extracted_file(&installer_bin) {
         return Err(AsusFanError::UpdateFailed(format!(
             "Release tarball is missing asusfanctl binary in {}",
             extracted_dir.display()
@@ -681,4 +686,27 @@ pub fn run_self_update_via_installer(
         updated_from: current_ver.to_string(),
         updated_to: release.version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_regular_extracted_file;
+
+    #[test]
+    fn is_regular_extracted_file_rejects_directory_and_symlink() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let regular = temp.path().join("asusfanctl");
+        std::fs::write(&regular, b"binary").expect("write regular file");
+
+        let directory = temp.path().join("directory");
+        std::fs::create_dir(&directory).expect("create directory");
+
+        let symlink = temp.path().join("asusfanctl-link");
+        std::os::unix::fs::symlink(&regular, &symlink).expect("create symlink");
+
+        assert!(is_regular_extracted_file(&regular));
+        assert!(!is_regular_extracted_file(&directory));
+        assert!(!is_regular_extracted_file(&symlink));
+        assert!(!is_regular_extracted_file(&temp.path().join("missing")));
+    }
 }
