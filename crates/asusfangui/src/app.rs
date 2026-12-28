@@ -254,6 +254,11 @@ pub fn should_send_prepare_for_update(result: &Result<SelfUpdateResult, String>)
     matches!(result, Ok(res) if res.ok && res.status == "updated")
 }
 
+/// Only close the main window on tray toggle when a live tray can keep the app resident.
+fn should_close_on_toggle(main_open: bool, tray_available: bool, minimize_to_tray: bool) -> bool {
+    main_open && tray_available && minimize_to_tray
+}
+
 impl FanSwitcherApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let controller = create_controller();
@@ -462,6 +467,9 @@ impl FanSwitcherApp {
         self.host_ipc = Some(Arc::clone(&bridge));
         cx.spawn(async move |weak, cx| loop {
             cx.background_executor().timer(IPC_POLL_INTERVAL).await;
+            if weak.upgrade().is_none() {
+                break;
+            }
             let mut batch = Vec::new();
             let mut disconnected = false;
             loop {
@@ -524,7 +532,11 @@ impl FanSwitcherApp {
         match msg {
             HostToUi::OpenView { view } => self.open_initial_view(view, cx),
             HostToUi::ToggleMainWindow => {
-                if self.main_window.is_some() && self.tray_available() {
+                if should_close_on_toggle(
+                    self.main_window.is_some(),
+                    self.tray_available(),
+                    self.minimize_to_tray,
+                ) {
                     if let Some(handle) = self.main_window.take() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
@@ -1297,18 +1309,27 @@ impl FanSwitcherApp {
                                 if let Some(bridge) = this.host_ipc.clone() {
                                     // Notify Host only after self-update has replaced binaries,
                                     // and wait off the UI thread so Host can release D-Bus first.
-                                    let _ = bridge.send(&UiToHost::PrepareForUpdate);
+                                    if let Err(err) = bridge.send(&UiToHost::PrepareForUpdate) {
+                                        eprintln!("ipc: failed to send PrepareForUpdate: {err}");
+                                    }
                                     let ready_rx = spawn_blocking_task(
                                         "asusfan-update-ready-wait",
                                         move || bridge.wait_for_update_ready(UPDATE_READY_TIMEOUT),
                                     );
                                     cx.spawn(async move |weak_inner, cx_inner| {
-                                        let _ = await_blocking_task(
+                                        let ready_res = await_blocking_task(
                                             ready_rx,
                                             cx_inner.background_executor(),
                                             Duration::from_millis(25),
                                         )
                                         .await;
+                                        if ready_res != Ok(true) {
+                                            eprintln!(
+                                                "ipc: host did not confirm UpdateReady ({ready_res:?}); attempting best-effort relaunch"
+                                            );
+                                        }
+                                        // Proceed after logging because updated binaries are already
+                                        // installed on disk and leaving the old child running is worse.
                                         let _ = weak_inner.update(cx_inner, |this, cx| {
                                             this.finish_self_update_relaunch(&updated_to, true, cx);
                                         });
@@ -1437,5 +1458,14 @@ mod tests {
             updated_from: "0.7.0".to_string(),
             updated_to: "0.8.0".to_string(),
         })));
+    }
+
+    #[test]
+    fn should_close_on_toggle_requires_open_tray_and_minimize_enabled() {
+        assert!(should_close_on_toggle(true, true, true));
+        assert!(!should_close_on_toggle(false, true, true));
+        assert!(!should_close_on_toggle(true, false, true));
+        assert!(!should_close_on_toggle(true, true, false));
+        assert!(!should_close_on_toggle(true, false, false));
     }
 }

@@ -101,6 +101,7 @@ pub fn write_ipc_message<T: Serialize>(writer: &mut dyn Write, msg: &T) -> io::R
 
 /// Read one UTF-8 line from `reader` without exceeding `max_bytes` bytes in memory.
 /// Returns `Ok(None)` on clean EOF and `Err(InvalidData)` on oversized or non-UTF-8 input.
+/// On `Err(InvalidData)`, unconsumed bytes remain in `reader`; callers should stop reading.
 pub fn read_ipc_line_bounded<R: BufRead>(
     reader: &mut R,
     max_bytes: usize,
@@ -190,9 +191,15 @@ impl HostIpcBridge {
             .name("asusfan-ui-ipc".to_string())
             .spawn(move || {
                 let mut buf_reader = BufReader::new(reader);
-                while let Ok(Some(line)) =
-                    read_ipc_line_bounded(&mut buf_reader, MAX_IPC_LINE_BYTES)
-                {
+                loop {
+                    let line = match read_ipc_line_bounded(&mut buf_reader, MAX_IPC_LINE_BYTES) {
+                        Ok(Some(line)) => line,
+                        Ok(None) => break,
+                        Err(err) => {
+                            eprintln!("ipc: stopping host reader after error: {err}");
+                            break;
+                        }
+                    };
                     if line.trim().is_empty() {
                         continue;
                     }
