@@ -295,6 +295,8 @@ const GUI_WAIVER_FILES: &[&str] = &[
     "crates/asusfangui/src/backend.rs",
     "crates/asusfangui/src/curve_canvas.rs",
     "crates/asusfangui/src/curve_editor.rs",
+    "crates/asusfangui/src/host.rs",
+    "crates/asusfangui/src/ipc.rs",
     "crates/asusfangui/src/lib.rs",
     "crates/asusfangui/src/logs_model.rs",
     "crates/asusfangui/src/logs_view.rs",

@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod backend;
 pub mod curve_canvas;
 pub mod curve_editor;
+pub mod host;
 pub mod ipc;
 pub mod logs_model;
 pub mod logs_view;
