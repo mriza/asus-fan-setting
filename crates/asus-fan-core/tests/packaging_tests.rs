@@ -107,6 +107,20 @@ fn uninstall_without_target_user_cleans_system_artifacts() {
 }
 
 #[test]
+fn install_payload_and_legacy_cleanup_include_canonical_watch_service() {
+    let root = repo_root();
+    let watch = fs::read_to_string(root.join("systemd/asus-fan-watch.service"))
+        .expect("read watch service");
+    assert!(watch.contains("ExecStart=/usr/local/bin/asusfanctl watch"));
+
+    let installer = fs::read_to_string(
+        root.join("crates/asus-fan-core/src/installer.rs"),
+    )
+    .expect("read installer source");
+    assert!(installer.contains("\"asus-fan-watch.service\""));
+}
+
+#[test]
 fn repository_contains_no_shell_scripts_or_python_files() {
     let root = repo_root();
     assert!(
