@@ -1,7 +1,6 @@
 //! Event-driven Power Mode and kernel hwmon drift watcher.
 
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -66,7 +65,20 @@ pub fn parse_systemd_active_state(raw: &str) -> ServiceState {
 
 /// Query systemd for `asus-fan-watch.service` active status with a 1-second timeout.
 pub fn read_watch_service_state() -> ServiceState {
-    let mut child = match Command::new("systemctl")
+    let systemctl = [
+        "/usr/bin/systemctl",
+        "/bin/systemctl",
+        "/usr/sbin/systemctl",
+        "/sbin/systemctl",
+    ]
+    .iter()
+    .map(std::path::Path::new)
+    .find(|path| path.is_file())
+    .map(|path| path.to_path_buf());
+    let Some(systemctl) = systemctl else {
+        return ServiceState::Unknown;
+    };
+    let mut child = match Command::new(systemctl)
         .args(["is-active", "asus-fan-watch.service"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -103,21 +115,6 @@ pub fn read_watch_service_state() -> ServiceState {
         return ServiceState::Unknown;
     }
     parse_systemd_active_state(&out)
-}
-
-fn command_in_path(name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if let Ok(meta) = std::fs::metadata(&candidate) {
-            if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn terminate_child(child: &mut Child) {
@@ -323,12 +320,23 @@ impl FanWatcher {
         if self.dbus_cmd_configured {
             return self.dbus_cmds.clone();
         }
-        if !command_in_path("gdbus") {
+        let gdbus = ["/usr/bin/gdbus", "/bin/gdbus"]
+            .iter()
+            .map(std::path::Path::new)
+            .find(|path| path.is_file())
+            .map(|path| path.to_string_lossy().into_owned());
+        let Some(gdbus) = gdbus else {
             return Vec::new();
-        }
+        };
         DEFAULT_DBUS_COMMANDS
             .iter()
-            .map(|parts| parts.iter().map(|s| (*s).to_string()).collect())
+            .map(|parts| {
+                let mut parts: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
+                if let Some(first) = parts.first_mut() {
+                    *first = gdbus.clone();
+                }
+                parts
+            })
             .collect()
     }
 

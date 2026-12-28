@@ -1,8 +1,8 @@
 //! Release update checking, SHA-256 verification, and pure-Rust tarball self-update.
 
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, Permissions};
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -316,7 +316,12 @@ pub fn validate_release_archive(tarball_bytes: &[u8]) -> Result<(), AsusFanError
         })?;
         validate_release_archive_path(&path)?;
 
-        let path_text = path.to_string_lossy();
+        let path_text = path.to_str().ok_or_else(|| {
+            AsusFanError::UpdateFailed(format!(
+                "Release tarball contains non-UTF-8 path: {}",
+                path.display()
+            ))
+        })?;
         if !seen.insert(path_text.to_string()) {
             return Err(AsusFanError::UpdateFailed(format!(
                 "Release tarball contains duplicate path: {}",
@@ -378,48 +383,19 @@ pub fn extract_verified_tarball(
     verify_sha256_bytes(tarball_bytes, &expected_sha)?;
     validate_release_archive(tarball_bytes)?;
 
-    let archive_tmp = tempfile::Builder::new()
-        .prefix("asus-fan-archive-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()?;
-    let archive_path = archive_tmp.path().join(expected_asset_name);
-    let mut archive_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&archive_path)?;
-    archive_file.write_all(tarball_bytes)?;
-    archive_file.sync_all()?;
-    drop(archive_file);
-
     fs::create_dir_all(dest_dir)?;
+    fs::set_permissions(dest_dir, Permissions::from_mode(0o700))?;
     if fs::read_dir(dest_dir)?.next().is_some() {
         return Err(AsusFanError::UpdateFailed(
             "Release extraction destination must be empty".to_string(),
         ));
     }
-    let output = Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(dest_dir)
-        .arg("--no-same-owner")
-        .output()?;
-    drop(archive_tmp);
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim()
-        } else {
-            stdout.trim()
-        };
-        return Err(AsusFanError::UpdateFailed(format!(
-            "Failed to extract release tarball ({}): {detail}",
-            output.status
-        )));
-    }
+    let decoder = flate2::read::GzDecoder::new(tarball_bytes);
+    let mut archive = tar::Archive::new(decoder);
+    archive.unpack(dest_dir).map_err(|err| {
+        AsusFanError::UpdateFailed(format!("Failed to extract release tarball: {err}"))
+    })?;
 
     let mut top_dirs = Vec::new();
     for entry in fs::read_dir(dest_dir)? {
@@ -675,6 +651,54 @@ fn is_regular_extracted_file(path: &Path) -> bool {
     mode & (0o6000 | 0o1000) == 0 && mode & 0o111 != 0
 }
 
+fn mount_options_allow_exec(options: &str) -> bool {
+    !options.split(',').any(|option| option == "noexec")
+}
+
+fn ensure_exec_mount(path: &Path) -> Result<(), AsusFanError> {
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").map_err(|err| {
+        AsusFanError::UpdateFailed(format!("Unable to inspect executable mount: {err}"))
+    })?;
+    let mut longest: Option<(usize, &str)> = None;
+    for line in mountinfo.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(_mount_id) = fields.next() else {
+            continue;
+        };
+        let Some(_parent_id) = fields.next() else {
+            continue;
+        };
+        let Some(_major_minor) = fields.next() else {
+            continue;
+        };
+        let Some(_root) = fields.next() else { continue };
+        let Some(mount_point) = fields.next() else {
+            continue;
+        };
+        let mount_path = mount_point.replace("\\040", " ").replace("\\011", "\t");
+        let mount_path = Path::new(&mount_path);
+        if path.starts_with(mount_path) {
+            let len = mount_path.as_os_str().len();
+            if longest.is_none_or(|(old, _)| len > old) {
+                let options = line
+                    .split_once(" - ")
+                    .map(|(_, rest)| rest)
+                    .unwrap_or_default();
+                longest = Some((len, options));
+            }
+        }
+    }
+    if let Some((_, options)) = longest {
+        if !mount_options_allow_exec(options) {
+            return Err(AsusFanError::UpdateFailed(
+                "Update payload is on a noexec mount; refusing to execute extracted installer"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_sudo_user(sudo_user: &str) -> Result<(), AsusFanError> {
     if sudo_user.trim().is_empty()
         || sudo_user != sudo_user.trim()
@@ -734,6 +758,7 @@ pub fn run_self_update_via_installer(
     )?;
 
     let installer_bin = extracted_dir.join("asusfanctl");
+    ensure_exec_mount(&installer_bin)?;
     if !is_regular_extracted_file(&installer_bin) {
         return Err(AsusFanError::UpdateFailed(format!(
             "Release tarball is missing asusfanctl binary in {}",
@@ -775,8 +800,14 @@ pub fn run_self_update_via_installer(
 
 #[cfg(test)]
 mod tests {
-    use super::is_regular_extracted_file;
+    use super::{is_regular_extracted_file, mount_options_allow_exec};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn mount_options_allow_exec_rejects_noexec() {
+        assert!(mount_options_allow_exec("rw,nosuid,nodev"));
+        assert!(!mount_options_allow_exec("rw,nosuid,nodev,noexec"));
+    }
 
     #[test]
     fn is_regular_extracted_file_rejects_directory_and_symlink() {

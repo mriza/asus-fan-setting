@@ -590,6 +590,9 @@ fn find_program(candidates: &[&str], name: &str) -> Option<PathBuf> {
             return Some(p.to_path_buf());
         }
     }
+    if current_euid() == 0 {
+        return None;
+    }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(name);
@@ -1004,7 +1007,14 @@ fn build_sudo_uninstall_args(target_user: &str, current_exe: &Path) -> Vec<OsStr
 }
 
 fn run_sudo_command(args: &[OsString], action: &str) -> Result<(), AsusFanError> {
-    let status = Command::new("sudo").args(args).status().map_err(|err| {
+    let sudo = ["/usr/bin/sudo", "/bin/sudo"]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            AsusFanError::PrivilegeError(format!("Unable to locate sudo for {action}"))
+        })?;
+    let status = Command::new(sudo).args(args).status().map_err(|err| {
         AsusFanError::PrivilegeError(format!("Failed to run sudo for {action}: {err}"))
     })?;
     if !status.success() {
