@@ -9,9 +9,21 @@ use asusfangui::host::run_host;
 use asusfangui::ipc::{parse_ui_window_arg, HostIpcBridge, InitialView};
 use asusfangui::views::CloseWindow;
 
+fn stdin_mode_is_pipe(mode: libc::mode_t) -> bool {
+    (mode & libc::S_IFMT) == libc::S_IFIFO
+}
+
+fn stdin_is_pipe() -> bool {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat` writes metadata for the inherited stdin descriptor into `stat`.
+    if unsafe { libc::fstat(libc::STDIN_FILENO, &mut stat) } != 0 {
+        return false;
+    }
+    stdin_mode_is_pipe(stat.st_mode)
+}
+
 fn run_ui_window(view: InitialView) {
-    // SAFETY: `isatty` only queries whether inherited stdin is a terminal.
-    let piped = unsafe { libc::isatty(libc::STDIN_FILENO) == 0 };
+    let piped = stdin_is_pipe();
 
     application().run(move |cx: &mut App| {
         cx.set_quit_mode(QuitMode::Explicit);
@@ -71,4 +83,16 @@ fn main() {
     let minimized = args.iter().any(|arg| arg == "--minimized");
     let code = run_host(minimized);
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stdin_mode_is_pipe;
+
+    #[test]
+    fn stdin_mode_is_pipe_distinguishes_fifo_regular_and_char_device() {
+        assert!(stdin_mode_is_pipe(libc::S_IFIFO));
+        assert!(!stdin_mode_is_pipe(libc::S_IFREG));
+        assert!(!stdin_mode_is_pipe(libc::S_IFCHR));
+    }
 }
