@@ -77,27 +77,27 @@ Release binaries are built on `ubuntu-22.04` (`glibc 2.35+`) for `x86_64` Linux 
 - `asusfanctl-linux-x86_64` — standalone headless `asusfanctl` binary for direct `install` and `uninstall`
 - `SHA256SUMS.txt` — SHA-256 digests covering both the release tarball and `asusfanctl-linux-x86_64`
 
-Run `asusfanctl install` with `sudo` from your **regular desktop user session** (never via `su -`). `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all user-space writes and desktop/icon cache refreshes in `$HOME` (zero root writes or `chown` calls inside `$HOME`).
+Run `asusfanctl install` from your **regular desktop user session** (never via `su -`). When run unprivileged, it downloads and SHA-256-verifies the release tarball as your regular user, then escalates with `sudo` only for the privileged install step (running directly with `sudo` still works too). `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all user-space writes and desktop/icon cache refreshes in `$HOME` (zero root writes or `chown` calls inside `$HOME`).
 
 ### Install Methods (Side-by-Side)
 
 | Option A: Standalone Release Binary (`asusfanctl install`) | Option B: Build & Install from Local Source |
 |---|---|
-| Download `asusfanctl-linux-x86_64` (and `SHA256SUMS.txt` to verify) from the [latest GitHub Release](https://github.com/mriza/asus-fan-setting/releases/latest), then run `sudo ./asusfanctl-linux-x86_64 install` | Build locally with `cargo build --release --workspace` and run `sudo ./target/release/asusfanctl install` |
-| Downloads and SHA-256-verifies the release tarball via pure-Rust HTTPS (`rustls`) before installing | Stages your local `target/release/` binaries, systemd units, desktop template, and icon automatically |
+| Download `asusfanctl-linux-x86_64` (and `SHA256SUMS.txt` to verify) from the [latest GitHub Release](https://github.com/mriza/asus-fan-setting/releases/latest), then run `./asusfanctl-linux-x86_64 install` | Build locally with `cargo build --release --workspace` and run `./target/release/asusfanctl install` |
+| Downloads and SHA-256-verifies the release tarball unprivileged via pure-Rust HTTPS (`rustls`) before calling `sudo` | Stages your local `target/release/` binaries, systemd units, desktop template, and icon before calling `sudo` |
 
 ```text
 # Option A: Standalone release binary (download from GitHub Releases, verify, then install)
 sha256sum -c --ignore-missing SHA256SUMS.txt
 chmod +x asusfanctl-linux-x86_64
-sudo ./asusfanctl-linux-x86_64 install
+./asusfanctl-linux-x86_64 install
 
 # To install a specific release tag (e.g., v0.8.0):
-sudo ./asusfanctl-linux-x86_64 install --version v0.8.0
+./asusfanctl-linux-x86_64 install --version v0.8.0
 
 # Option B: Build and install from a local git checkout
 cargo build --release --workspace
-sudo ./target/release/asusfanctl install
+./target/release/asusfanctl install
 ```
 
 ### Installed File Layout (Root vs. User-Space)
@@ -120,12 +120,12 @@ sudo ./target/release/asusfanctl install
 - **Automatic in-app updates (`v0.8.0 → v0.9.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update` while Host stays alive, which downloads and SHA-256-verifies `asus-fan-setting-<tag>-linux-x86_64.tar.gz`, extracts it into a private `0700` temp directory under `/tmp`, and executes `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`. Only after `status == "updated"` does the UI child send `PrepareForUpdate`, wait for Host to release its D-Bus name, and relaunch `asusfangui`. `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all `~/.local/` writes and desktop/icon cache refreshes (including `hicolor` mtime touch and KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `WatchRestartGuard` restarts `asus-fan-watch.service` so fan drift protection stays active. **Operational note:** `self-update` executes the extracted `asusfanctl` binary from `/tmp`, so `/tmp` must not be mounted `noexec`.
 - **Upgrading from Python v1/v2 or legacy `v0.3–v0.7` installs:** `asusfanctl install` stops `asus-fan-watch.service`, removes old Python modules, `/opt/asus-fan-ctl/uninstall.sh`, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, while **preserving your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json`). For legacy v1 upgrades, it archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/` and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
 
-### Uninstall (`sudo asusfanctl uninstall`)
+### Uninstall (`asusfanctl uninstall`)
 
-To completely remove `asus-fan-setting` and restore factory fan control, run:
+To completely remove `asus-fan-setting` and restore factory fan control, run (self-elevates via `sudo`; running `sudo asusfanctl uninstall` directly also works):
 
 ```text
-sudo asusfanctl uninstall
+asusfanctl uninstall
 ```
 
 `asusfanctl uninstall` stops active watcher services (`asus-fan-watch.service`, `asus-fan-watcher.service`) first, restores **Factory Default** fan curves, drops privileges (`uid`/`gid` + `setgroups(0, null)`) via `/opt/asus-fan-ctl/bin/asusfanctl internal-remove-user-artifacts` before deleting `/opt/asus-fan-ctl/` (removing `~/.local/` current & legacy GUI binaries, icons including `asus-rog.png`, desktop shortcuts, `~/.config/asusfangui/`, and `~/.config/autostart/asusfangui.desktop`), disables and removes all current and legacy v1/v2/v3–v7 systemd units (including `*.wants` symlinks, `asus-fan-ctl.service`, and `rog-fan-control.service`), removes `/usr/local/bin/` current & legacy binaries, `/etc/sudoers.d/` current & legacy rules (including `rog-fan-ctl` and `rog-fan-switcher`), `/usr/share/applications/` & `/usr/local/share/applications/` legacy `.desktop` files, `/opt/asus-fan-ctl/` (including legacy `uninstall.sh`), and `/var/lib/asus-fan-ctl/` (including `legacy-v1-backup/`). If invoked as `root` without `SUDO_USER`/`TARGET_USER`, it still cleans system artifacts with a warning.
@@ -143,8 +143,8 @@ sudo asusfanctl uninstall
 # Or control via headless CLI:
 asusfanctl status --with-curves
 asusfanctl logs --limit 200            # Read recent backend events (newest first, JSON)
-sudo ./asusfanctl-linux-x86_64 install  # Install or upgrade from release/local payload
-sudo asusfanctl uninstall               # Restore Factory Default and remove all artifacts
+./asusfanctl-linux-x86_64 install       # Download unprivileged, verify, then elevate with sudo
+asusfanctl uninstall                    # Self-elevate with sudo, restore Factory Default, remove all artifacts
 sudo asusfanctl setup
 sudo asusfanctl set-mode auto          # Follow Power Mode (KDE Power Save -> Quiet)
 sudo asusfanctl set-mode balanced      # Lock Balanced curve

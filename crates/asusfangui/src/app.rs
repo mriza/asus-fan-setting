@@ -539,6 +539,9 @@ impl FanSwitcherApp {
                 ) {
                     if let Some(handle) = self.main_window.take() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        // `self.main_window` is already cleared so `on_window_closed` will not
+                        // match it; invoke close handling directly to avoid leaking the child.
+                        self.handle_main_window_closed(cx);
                     }
                     cx.notify();
                 } else {

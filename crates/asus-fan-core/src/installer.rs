@@ -1,7 +1,7 @@
 //! Pure-Rust installer and uninstaller with privilege drop and legacy cleanup.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -926,6 +926,51 @@ fn ensure_no_symlink_under_home(home: &Path, rel: &str) -> Result<(), AsusFanErr
     Ok(())
 }
 
+fn should_self_escalate(euid: u32, root_prefix: &Path) -> bool {
+    euid != 0 && root_prefix.as_os_str().is_empty()
+}
+
+fn build_sudo_install_args(
+    target_user: &str,
+    current_exe: &Path,
+    payload_dir: &Path,
+    from_updater: bool,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("env"),
+        OsString::from(format!("TARGET_USER={target_user}")),
+        current_exe.as_os_str().to_os_string(),
+        OsString::from("install"),
+        OsString::from("--payload-dir"),
+        payload_dir.as_os_str().to_os_string(),
+    ];
+    if from_updater {
+        args.push(OsString::from("--from-updater"));
+    }
+    args
+}
+
+fn build_sudo_uninstall_args(target_user: &str, current_exe: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from("env"),
+        OsString::from(format!("TARGET_USER={target_user}")),
+        current_exe.as_os_str().to_os_string(),
+        OsString::from("uninstall"),
+    ]
+}
+
+fn run_sudo_command(args: &[OsString], action: &str) -> Result<(), AsusFanError> {
+    let status = Command::new("sudo").args(args).status().map_err(|err| {
+        AsusFanError::PrivilegeError(format!("Failed to run sudo for {action}: {err}"))
+    })?;
+    if !status.success() {
+        return Err(AsusFanError::PrivilegeError(format!(
+            "Elevated {action} failed with exit status: {status}"
+        )));
+    }
+    Ok(())
+}
+
 /// Runs the pure-Rust system and user-space installation flow.
 pub fn run_install(
     opts: &InstallOptions,
@@ -940,16 +985,26 @@ pub fn run_install(
 
     let root_prefix = resolve_root_prefix(env);
     let root_is_empty = root_prefix.as_os_str().is_empty();
-    if current_euid() != 0 && root_is_empty {
-        return Err(AsusFanError::PrivilegeError(
-            "Run `sudo asusfanctl install` to install system components.".into(),
-        ));
-    }
 
     let target_user = resolve_target_user(env, &root_prefix, true)?
         .ok_or_else(|| AsusFanError::PrivilegeError("Unable to resolve target user.".into()))?;
 
     let (payload_dir, _stage_guard) = resolve_payload_dir(opts)?;
+
+    // Download/verify payload unprivileged first; elevate only for the system install step.
+    if should_self_escalate(current_euid(), &root_prefix) {
+        let exe = std::env::current_exe().map_err(|err| {
+            AsusFanError::PrivilegeError(format!("Failed to resolve current executable: {err}"))
+        })?;
+        let payload_for_sudo = fs::canonicalize(&payload_dir).unwrap_or(payload_dir);
+        let args = build_sudo_install_args(
+            &target_user.name,
+            &exe,
+            &payload_for_sudo,
+            opts.from_updater,
+        );
+        return run_sudo_command(&args, "install");
+    }
 
     let opt_dir = root_join(&root_prefix, "opt/asus-fan-ctl");
     let opt_bin_dir = opt_dir.join("bin");
@@ -1190,10 +1245,14 @@ pub fn run_install(
 pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> {
     let root_prefix = resolve_root_prefix(env);
     let root_is_empty = root_prefix.as_os_str().is_empty();
-    if current_euid() != 0 && root_is_empty {
-        return Err(AsusFanError::PrivilegeError(
-            "Run `sudo asusfanctl uninstall` to uninstall system components.".into(),
-        ));
+    if should_self_escalate(current_euid(), &root_prefix) {
+        let target_user = resolve_target_user(env, &root_prefix, true)?
+            .ok_or_else(|| AsusFanError::PrivilegeError("Unable to resolve target user.".into()))?;
+        let exe = std::env::current_exe().map_err(|err| {
+            AsusFanError::PrivilegeError(format!("Failed to resolve current executable: {err}"))
+        })?;
+        let args = build_sudo_uninstall_args(&target_user.name, &exe);
+        return run_sudo_command(&args, "uninstall");
     }
 
     let target_user = resolve_target_user(env, &root_prefix, false)?;
@@ -1612,6 +1671,51 @@ mod tests {
     fn cwd_payload_fallback_is_disabled_for_root() {
         assert!(!should_allow_cwd_payload_fallback(0));
         assert!(should_allow_cwd_payload_fallback(1000));
+    }
+
+    #[test]
+    fn sudo_escalation_helpers_match_expected_argv_and_guard() {
+        assert!(!should_self_escalate(0, Path::new("")));
+        assert!(!should_self_escalate(1000, Path::new("/tmp/test-root")));
+        assert!(should_self_escalate(1000, Path::new("")));
+
+        let install_args = build_sudo_install_args(
+            "alice",
+            Path::new("/usr/local/bin/asusfanctl"),
+            Path::new("/tmp/asus-fan-payload-1"),
+            false,
+        );
+        assert_eq!(
+            install_args,
+            vec![
+                OsString::from("env"),
+                OsString::from("TARGET_USER=alice"),
+                OsString::from("/usr/local/bin/asusfanctl"),
+                OsString::from("install"),
+                OsString::from("--payload-dir"),
+                OsString::from("/tmp/asus-fan-payload-1"),
+            ]
+        );
+
+        let updater_args = build_sudo_install_args(
+            "alice",
+            Path::new("/tmp/payload/asusfanctl"),
+            Path::new("/tmp/payload"),
+            true,
+        );
+        assert_eq!(updater_args.last(), Some(&OsString::from("--from-updater")));
+
+        let uninstall_args =
+            build_sudo_uninstall_args("alice", Path::new("/usr/local/bin/asusfanctl"));
+        assert_eq!(
+            uninstall_args,
+            vec![
+                OsString::from("env"),
+                OsString::from("TARGET_USER=alice"),
+                OsString::from("/usr/local/bin/asusfanctl"),
+                OsString::from("uninstall"),
+            ]
+        );
     }
 
     #[test]

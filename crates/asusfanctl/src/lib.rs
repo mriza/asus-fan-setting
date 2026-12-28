@@ -422,6 +422,19 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
         .ok()
         .is_some_and(|v| v.trim() == "1");
     let dry_run = cli.dry_run || env_dry;
+    if dry_run
+        && matches!(
+            cli.command,
+            Commands::Install { .. }
+                | Commands::Uninstall
+                | Commands::InternalWriteUserFile { .. }
+                | Commands::InternalRemoveUserArtifacts { .. }
+        )
+    {
+        return Err(CliError::InvalidArguments(
+            "--dry-run is not supported for install/uninstall commands".to_string(),
+        ));
+    }
     let state_dir = resolve_state_dir(cli.state_dir);
     let controller = FanController::new(StateStore::new(state_dir), dry_run);
 

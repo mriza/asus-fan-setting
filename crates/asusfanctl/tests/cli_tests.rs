@@ -789,3 +789,70 @@ fn cli_install_accepts_flags_and_rejects_missing_payload_dir() {
     let err_json: Value = serde_json::from_slice(&out.stderr).expect("stderr must be JSON");
     assert_eq!(err_json["ok"], Value::Bool(false));
 }
+
+#[test]
+fn cli_rejects_dry_run_on_installer_and_internal_mutating_subcommands() {
+    let tmp = TempDir::new().expect("tempdir");
+    let test_root = tmp.path().join("root");
+    let legacy_file = test_root.join("usr/local/bin/asusfanctl");
+    fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
+    fs::write(&legacy_file, b"keep").unwrap();
+
+    let home = tmp.path().join("home");
+    let user_bin = home.join(".local/bin/asusfangui");
+    fs::create_dir_all(user_bin.parent().unwrap()).unwrap();
+    fs::write(&user_bin, b"keep-gui").unwrap();
+
+    type DryRunCase<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+    let cases: &[DryRunCase<'_>] = &[
+        (&[], &["--dry-run", "install"]),
+        (&[], &["--dry-run", "uninstall"]),
+        (&[("ASUS_FAN_DRY_RUN", "1")], &["install"]),
+        (&[("ASUS_FAN_DRY_RUN", "1")], &["uninstall"]),
+        (
+            &[],
+            &[
+                "--dry-run",
+                "internal-write-user-file",
+                "--mode",
+                "0755",
+                "--dest",
+                user_bin.to_str().unwrap(),
+            ],
+        ),
+        (
+            &[],
+            &[
+                "--dry-run",
+                "internal-remove-user-artifacts",
+                "--home",
+                home.to_str().unwrap(),
+            ],
+        ),
+    ];
+
+    for (extra_env, args) in cases {
+        let mut cmd = Command::new(bin_path());
+        cmd.env("ASUS_FAN_TEST_ROOT", &test_root)
+            .env_remove("ASUS_FAN_DRY_RUN")
+            .stdin(Stdio::null())
+            .args(*args);
+        for (k, v) in *extra_env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("spawn asusfanctl");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for args {args:?} env {extra_env:?}, got {:?} ({})",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err_json: Value = serde_json::from_slice(&out.stderr).expect("stderr must be JSON");
+        assert_eq!(err_json["ok"], Value::Bool(false));
+        assert_eq!(err_json["error"], Value::String("InvalidArguments".into()));
+    }
+
+    assert_eq!(fs::read_to_string(&legacy_file).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(&user_bin).unwrap(), "keep-gui");
+}
