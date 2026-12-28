@@ -833,9 +833,26 @@ fn install_sudoers_rule(target_user: &str, sudoers_dir: &Path) -> Result<(), Asu
 }
 
 fn verify_payload_dir(dir: &Path) -> bool {
-    REQUIRED_PAYLOAD_FILES
-        .iter()
-        .all(|rel| dir.join(rel).is_file())
+    REQUIRED_PAYLOAD_FILES.iter().all(|rel| {
+        let path = dir.join(rel);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() {
+            return false;
+        }
+
+        let mode = metadata.permissions().mode() & 0o7777;
+        if mode & (0o6000 | 0o1000) != 0 {
+            return false;
+        }
+
+        if *rel == "asusfanctl" || *rel == "asusfangui" {
+            mode & 0o111 != 0
+        } else {
+            mode == 0o644
+        }
+    })
 }
 
 fn try_stage_repo_payload(repo_dir: &Path) -> Result<Option<(PathBuf, TempDir)>, AsusFanError> {
@@ -1404,6 +1421,45 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn verify_payload_dir_rejects_symlinks_and_unexecutable_binaries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = dir.path();
+        for rel in REQUIRED_PAYLOAD_FILES {
+            let path = payload.join(rel);
+            fs::create_dir_all(path.parent().expect("payload parent")).expect("mkdir payload");
+            fs::write(&path, b"payload").expect("write payload");
+            let mode = if *rel == "asusfanctl" || *rel == "asusfangui" {
+                0o755
+            } else {
+                0o644
+            };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("set mode");
+        }
+
+        assert!(verify_payload_dir(payload));
+
+        fs::remove_file(payload.join("asusfanctl")).expect("remove binary");
+        let target = payload.join("asusfangui");
+        symlink(&target, payload.join("asusfanctl")).expect("create symlink");
+        assert!(
+            !verify_payload_dir(payload),
+            "symlink payload must be rejected"
+        );
+
+        fs::remove_file(payload.join("asusfanctl")).expect("remove symlink");
+        fs::write(payload.join("asusfanctl"), b"payload").expect("write binary");
+        fs::set_permissions(
+            payload.join("asusfanctl").as_path(),
+            fs::Permissions::from_mode(0o644),
+        )
+        .expect("set bad mode");
+        assert!(
+            !verify_payload_dir(payload),
+            "non-executable binary must be rejected"
+        );
+    }
+
+    #[test]
     fn validate_target_username_rejects_empty_root_slashes_and_whitespace() {
         for bad in [
             "",
@@ -1760,6 +1816,12 @@ mod tests {
             let p = payload.join(rel);
             fs::create_dir_all(p.parent().expect("parent")).expect("mkdir payload parent");
             fs::write(&p, b"dummy").expect("write payload file");
+            let mode = if *rel == "asusfanctl" || *rel == "asusfangui" {
+                0o755
+            } else {
+                0o644
+            };
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).expect("set payload mode");
         }
 
         let mut env = HashMap::new();

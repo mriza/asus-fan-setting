@@ -690,7 +690,14 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckResult, 
 }
 
 fn is_regular_extracted_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.file_type().is_file() {
+        return false;
+    }
+    let mode = metadata.permissions().mode() & 0o7777;
+    mode & (0o6000 | 0o1000) == 0 && mode & 0o111 != 0
 }
 
 fn validate_sudo_user(sudo_user: &str) -> Result<(), AsusFanError> {
@@ -794,12 +801,15 @@ pub fn run_self_update_via_installer(
 #[cfg(test)]
 mod tests {
     use super::is_regular_extracted_file;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn is_regular_extracted_file_rejects_directory_and_symlink() {
         let temp = tempfile::tempdir().expect("tempdir");
         let regular = temp.path().join("asusfanctl");
         std::fs::write(&regular, b"binary").expect("write regular file");
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o755))
+            .expect("set executable");
 
         let directory = temp.path().join("directory");
         std::fs::create_dir(&directory).expect("create directory");
@@ -808,6 +818,13 @@ mod tests {
         std::os::unix::fs::symlink(&regular, &symlink).expect("create symlink");
 
         assert!(is_regular_extracted_file(&regular));
+
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o644))
+            .expect("set non-executable");
+        assert!(!is_regular_extracted_file(&regular));
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o755))
+            .expect("restore executable");
+
         assert!(!is_regular_extracted_file(&directory));
         assert!(!is_regular_extracted_file(&symlink));
         assert!(!is_regular_extracted_file(&temp.path().join("missing")));
