@@ -113,11 +113,29 @@ fn install_payload_and_legacy_cleanup_include_canonical_watch_service() {
         .expect("read watch service");
     assert!(watch.contains("ExecStart=/usr/local/bin/asusfanctl watch"));
 
-    let installer = fs::read_to_string(
-        root.join("crates/asus-fan-core/src/installer.rs"),
-    )
-    .expect("read installer source");
+    let installer = fs::read_to_string(root.join("crates/asus-fan-core/src/installer.rs"))
+        .expect("read installer source");
     assert!(installer.contains("\"asus-fan-watch.service\""));
+}
+
+#[test]
+fn release_and_ci_workflows_publish_and_guard_v088_assets() {
+    let root = repo_root();
+    let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect("read release workflow");
+    assert!(release.contains("asus-fan-setting-${{ github.ref_name }}-linux-x86_64.tar.gz"));
+    assert!(release.contains("asusfanctl-linux-x86_64"));
+    assert!(release.contains("SHA256SUMS.txt"));
+    assert!(release.contains("grep -Eq '(^|/)[^/]+\\.(sh|py)$'"));
+    assert!(release.contains("systemd/asus-fan-watch.service"));
+    assert!(release.contains("desktop/asusfangui.desktop.in"));
+    assert!(
+        !release.contains("install.sh"),
+        "v0.8.8 must not publish install.sh"
+    );
+
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci workflow");
+    assert!(ci.contains("test -z \"$(git ls-files '*.sh' '*.py')\""));
 }
 
 #[test]
