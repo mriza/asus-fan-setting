@@ -5,6 +5,35 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-28
+
+### Added
+- **0%-GPU split-process tray architecture (`asusfangui` Host + `--ui-window` GPUI child):**
+  - Added `crates/asusfangui/src/host.rs` — lightweight Host/Tray process (`asusfangui` default and `--minimized`) owning single-instance D-Bus (`io.github.mriza.AsusFanSwitcher`), native SNI/DBusMenu tray, lightweight sysfs telemetry, tray quick-mode dispatch (`TrayCommand::SelectMode`), 10-second `WatcherLost` grace reopen, and on-demand GPUI child lifecycle with zero `gpui`/`gpui_platform` initialization while minimized in the tray.
+  - Added `crates/asusfangui/src/ipc.rs` — bounded `16 KiB` (`MAX_IPC_LINE_BYTES = 16 * 1024`) newline-delimited JSON stdio IPC (`InitialView`, `HostToUi`, `UiToHost`, `HostIpcBridge`, `parse_ui_window_arg`).
+- **Pure-Rust `asusfanctl install`, `asusfanctl uninstall`, and tarball `self-update`:**
+  - Added `crates/asus-fan-core/src/installer.rs` (`run_install`, `run_uninstall`, `TargetUser` resolution, `WatchRestartGuard`, `write_user_file_from_reader`, `remove_user_artifacts_in_home`, and full legacy v1–v7 cleanup including `/opt/asus-fan-ctl/uninstall.sh`, `asus-fan-ctl.service`, `/etc/sudoers.d/rog-fan-*`, and `asus-rog.png`).
+  - Added `asusfanctl install` (`--version`, `--payload-dir`, `--from-updater`), `asusfanctl uninstall`, and hidden privilege-dropped helpers (`internal-write-user-file`, `internal-remove-user-artifacts`) in `crates/asusfanctl/src/lib.rs`.
+  - Moved brand-asset PNG pixel verification (`brand_assets_match_asus_corporate_blue_spec`) into `crates/asusfangui/tests/gui_state_tests.rs` using `png 0.18` (zero Python).
+
+### Changed
+- **Two-mode `asusfangui` lifecycle (`main.rs`, `app.rs`, `settings/general_tab.rs`):**
+  - `asusfangui` runs in 0%-GPU Host/Tray mode by default and spawns `asusfangui --ui-window=<main|settings|logs|updates>` on demand; closing the UI child while `minimize_to_tray` is enabled and a tray host is connected exits the GPUI process cleanly to release 100% of GPU/VRAM/UI heap, while closing with `!minimize_to_tray` or no tray host exits the Host cleanly too.
+- **Pure-Rust release & update pipeline (`updater.rs`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`):**
+  - Replaced `install.sh` download/handoff in `crates/asus-fan-core/src/updater.rs` (`extract_verified_tarball`, `download_and_extract_release_payload`, `run_self_update_via_installer`) with HTTPS (`rustls`) tarball download, `SHA256SUMS.txt` verification, `tar -xzf --no-same-owner`, and `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`.
+  - Updated `.github/workflows/release.yml` to ship 3 pure-Rust assets (`asus-fan-setting-<tag>-linux-x86_64.tar.gz`, standalone `asusfanctl-linux-x86_64`, and `SHA256SUMS.txt`) and `.github/workflows/ci.yml` to enforce `test -z "$(git ls-files '*.sh' '*.py')"`.
+  - Bumped workspace version to `0.8.0` (`Cargo.toml`, `Cargo.lock`, `mutate.rs`, `cli_tests.rs`) and updated `mutate.rs` / `verify/ledger.tsv` (`13` mutations, `survived=0`).
+- **One-time manual upgrade note (`v0.7.0 → v0.8.0`):** Because `v0.7.0` looks for the removed `install.sh` asset, upgrading from `v0.7.0` to `v0.8.0` requires a one-time manual `sudo ./asusfanctl-linux-x86_64 install` (or `sudo ./target/release/asusfanctl install` from a local build); automatic in-app `Update Now` resumes in pure Rust for `v0.8.0 → v0.9.0+`.
+
+### Security & Fixed
+- **Privilege-dropped `$HOME` helpers & preflight checks:** `run_install` validates user-space paths for symlinks before mutating system paths, enforces `0755` on `/opt/asus-fan-ctl`, `/opt/asus-fan-ctl/bin`, and `/opt/asus-fan-ctl/bin/asusfanctl`, and drops privileges via `CommandExt::uid`/`gid` + `libc::setgroups(0, null)` for all `${target_home}` writes, removals, and desktop/icon cache updates; `run_uninstall` cleans user artifacts before deleting `/opt/asus-fan-ctl/` (and cleans system artifacts with a warning when invoked as root without `SUDO_USER`/`TARGET_USER`).
+- **Hardened `Update Now` & IPC lifecycle:** The UI child executes `sudo -n /usr/local/bin/asusfanctl self-update` while Host stays alive, sending `UiToHost::PrepareForUpdate` only when `status == "updated"` and waiting for `HostToUi::UpdateReady`; `host.rs` guards child events by ID and exits cleanly if a tray-less respawn fails.
+- **Sudoers & privilege boundaries preserved:** `/etc/sudoers.d/asusfanctl` remains unchanged at the fixed 17-entry wildcard-free allowlist (`install`, `uninstall`, and internal helpers are not sudoers entries), `euid == 0` disables `cwd` payload fallback, and `ASUS_FAN_TEST_ROOT` is honored only when `euid != 0`.
+- **Operational note:** `self-update` executes the extracted `asusfanctl` binary from a private `0700` temp directory in `/tmp`, so `/tmp` must not be mounted `noexec`.
+
+### Removed
+- Deleted `install.sh`, `uninstall.sh`, and the `python3 -c` zlib pixel-check helper in `crates/asus-fan-core/tests/packaging_tests.rs` (zero `.sh`/`.py` files and zero `python3`/`bash`/`curl` invocations across the repository).
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

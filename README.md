@@ -1,6 +1,6 @@
 # asus-fan-setting
 
-Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utility for **ASUS laptops on Linux** (`asus-nb-wmi` / `asus_custom_fan_curve` — ZenBook, VivoBook, TUF, ProArt, and ROG), built in **Rust** as a dual-binary workspace (`asusfanctl` headless CLI/daemon + `asusfangui` native **GPUI** desktop app) with systemd persistence, verified self-updates, and `100x` formal property verification.
+Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utility for **ASUS laptops on Linux** (`asus-nb-wmi` / `asus_custom_fan_curve` — ZenBook, VivoBook, TUF, ProArt, and ROG), built in **Rust** as a pure-Rust dual-binary workspace (`asusfanctl` headless CLI/daemon/installer + `asusfangui` 0%-GPU tray host with on-demand **GPUI** desktop app), systemd persistence, verified tarball self-updates, and `100x` formal property verification.
 
 ![ASUS Fan Curve Switcher GUI](assets/screenshot.png)
 
@@ -40,18 +40,20 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
    - Main window (`500×440`) reads CPU temperature (`k10temp`/`coretemp`/`acpitz`), iGPU temperature (`amdgpu`/`i915`/`xe`), and all detected fan RPM sensors directly from sysfs. Checks NVIDIA dGPU PCI `runtime_status` before querying `nvidia-smi` — displays `Sleeping` when `suspended` on battery so it never wakes the discrete GPU.
    - Single-instance **Settings** window (`660×600`) provides an **Appearance** picker (`Follow System`, `Light`, `Dark`) using ASUS Corporate Blue (`#00539B`) brand assets (`assets/asus-icon.png` squircle icon and `assets/asus-logotype.png` wordmark) with live OS `WindowAppearance` updates across all windows and the 2D curve canvas, **General** polling interval configuration (default **2 s**, presets `1`, `2`, `3`, `5`, `10` s, clamped `1..=30` s, live reload without restart, saved to `~/.config/asusfangui/settings.json`), a **System Tray & Startup** card (2 toggles: minimize to tray on close, and start minimized on login via XDG autostart writing `~/.config/autostart/asusfangui.desktop` with `--minimized`), a read-only **Background Watcher Service** status badge (`asus-fan-watch.service`: `Active`/`Inactive`/`Failed`/`Unknown`), and a **Fan Curves** tab featuring an interactive 2D vector curve canvas (drag points directly, clamped against the shaded forbidden Factory Default floor) plus a 1-row precision fine-tune bar and validated JSON **Import…** / **Export…** for `User 1` and `User 2` (imports stay draft-only until you click **Save**).
    - Single-instance **Logs** window (`640×480`) displays the bounded persistent backend event log (`events.log`, newest first, up to **300** entries) with local timestamps, level/source filtering, **Copy**, and **Clear** (with in-window confirmation).
-5. **KDE & GNOME System Tray Indicator, Single-Instance & `--minimized` (`asusfangui`):**
-   - Native in-process D-Bus **StatusNotifierItem** (`org.kde.StatusNotifierItem`) + **DBusMenu** (`com.canonical.dbusmenu`) indicator powered by the already-cached `zbus 5` (`async-io`), `futures-lite`, and `png` crates (zero new transitive crates or native C libraries).
-   - Live tooltip and menu with quick mode switching, Settings, Logs, Open Switcher (left-click toggles Show/Hide), and Quit. Enforces **single-instance** ownership on `io.github.mriza.AsusFanSwitcher` (launching a second instance activates and brings the existing window forward, then exits `0`).
-   - Supports `--minimized` for login autostart (waits briefly for a `StatusNotifierWatcher` and falls back to showing the window if no tray host exists — never leaving an invisible orphan process). Closing the main window minimizes to tray only when `minimize_to_tray` is enabled and a tray host is connected.
+5. **KDE & GNOME System Tray Indicator, 0%-GPU Split-Process Architecture, Single-Instance & `--minimized` (`asusfangui`):**
+   - `asusfangui` starts by default (and with `--minimized`) as a lightweight **0%-GPU Host/Tray process** (`host.rs`) with zero GPUI/Vulkan/Wayland initialization, owning D-Bus **single-instance** registration (`io.github.mriza.AsusFanSwitcher`), native **StatusNotifierItem** (`org.kde.StatusNotifierItem`) + **DBusMenu** (`com.canonical.dbusmenu`) powered by `zbus 5` (`async-io`), `futures-lite`, and `png` (zero new native C libraries), lightweight sysfs telemetry, and direct tray quick-mode switching.
+   - When a window is opened (startup without `--minimized`, tray click, or second-instance activation), Host spawns `asusfangui --ui-window=<main|settings|logs|updates>` on demand over bounded **`16 KiB`** newline-delimited JSON stdio IPC (`ipc.rs`). Closing all windows while `minimize_to_tray` is enabled and a tray host is connected exits the `--ui-window` GPUI child cleanly—releasing 100% of GPU/VRAM/UI heap back to the OS while the tray host stays resident.
+   - Supports `--minimized` for login autostart (waits briefly for a `StatusNotifierWatcher` and falls back to opening `--ui-window=main` if no tray host exists) and uses a 10-second `WatcherLost` grace timer so an invisible orphan process can never be stranded. Closing the UI child with `!minimize_to_tray` or no tray host exits the Host cleanly too.
 6. **Full Persistence, Event Log & Hardened Headless Privilege Separation:**
    - `asus-fan-boot.service` (reapplies on boot/reboot via `/usr/local/bin/asusfanctl sync --source boot`)
    - `asus-fan-wake.service` (reapplies on resume from suspend/hibernate via `/usr/local/bin/asusfanctl sync --source wake`)
    - `asus-fan-watch.service` (monitors D-Bus `PowerProfiles` signals + sysfs `platform-profile` & per-channel `pwm*_enable` drift with a `500 ms` debounce, logging deduplicated errors per failure episode)
    - Bounded JSONL backend event log (`/var/lib/asus-fan-ctl/events.log`, capped at `300` entries under dedicated `.events.lock`, with UTF-8 self-healing on read/append) recording state changes and errors without logging periodic telemetry polls or failing fan operations.
-   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces a fixed 17-entry `/etc/sudoers.d/asusfanctl` subcommand allowlist (no wildcards or `--state-dir` allowed under `sudo`, including `save-profile user1`, `save-profile user2`, and `clear-logs`).
+   - `asusfanctl` links zero GUI, graphics, or OpenSSL libraries (`rustls` + `libc` only) and enforces a fixed 17-entry wildcard-free `/etc/sudoers.d/asusfanctl` subcommand allowlist (no `--state-dir` allowed under `sudo`, including `save-profile user1`, `save-profile user2`, and `clear-logs`; `install`, `uninstall`, and internal helpers are excluded).
 7. **In-App Check for Updates (`Tools → Check for Updates…`):**
-   - Checks GitHub Releases via HTTPS (`rustls`) with strict host/redirect validation (`github.com` / `*.githubusercontent.com`), verifies the release's standalone `install.sh` against `SHA256SUMS.txt`, and presents a 3-button modal: **`[Check Update]`**, **`[Update Now]`**, **`[Close]`** (with **`[Check Update]`** disabled and **`[Cancel]`** shown while checking; `[Update Now]` appears only when an update is available). Running **`[Update Now]`** cleanly releases the tray D-Bus name before executing `sudo -n /usr/local/bin/asusfanctl self-update` (`install.sh --from-updater`) and restarting `asusfangui`.
+   - Checks GitHub Releases via HTTPS (`rustls`) with strict host/redirect validation (`github.com` / `*.githubusercontent.com`), verifies the release tarball (`asus-fan-setting-<tag>-linux-x86_64.tar.gz`) against `SHA256SUMS.txt` before `tar -xzf` extraction, and presents a 3-button modal: **`[Check Update]`**, **`[Update Now]`**, **`[Close]`** (with **`[Check Update]`** disabled and **`[Cancel]`** shown while checking; `[Update Now]` appears only when an update is available).
+   - Running **`[Update Now]`** executes `sudo -n /usr/local/bin/asusfanctl self-update` while Host remains alive, sending `PrepareForUpdate` over IPC only after `status == "updated"` so Host releases its tray D-Bus name cleanly and relaunches the new `asusfangui`. Because `self-update` executes the extracted `asusfanctl` binary from `/tmp`, `/tmp` must not be mounted `noexec`.
+   - **Upgrading from `v0.7.0 → v0.8.0`:** Perform a one-time manual upgrade via `sudo ./asusfanctl-linux-x86_64 install` (because `v0.7.0` looks for the removed `install.sh` asset); automatic **`[Update Now]`** resumes in pure Rust for `v0.8.0 → v0.9.0+`.
 
 ## Baseline Fan Curves (Reference Hardware: Zephyrus G14 `GA401IV`)
 
@@ -70,37 +72,40 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
 
 ## Installation, Updates, Layout & Uninstall
 
-Release binaries are built on `ubuntu-22.04` (`glibc 2.35+`) for `x86_64` Linux and distributed as 3 GitHub Release assets:
-- `asus-fan-setting-<tag>-linux-x86_64.tar.gz` — prebuilt binaries (`asusfanctl`, `asusfangui`), systemd units, desktop template, icon, and `uninstall.sh`
-- `install.sh` — standalone state-aware installer/updater
-- `SHA256SUMS.txt` — SHA-256 digests covering both the release tarball and `install.sh`
+Release binaries are built on `ubuntu-22.04` (`glibc 2.35+`) for `x86_64` Linux and distributed as 3 pure-Rust GitHub Release assets (zero `.sh` or `.py` files, and zero `python3`, `bash`, or `curl` dependencies):
+- `asus-fan-setting-<tag>-linux-x86_64.tar.gz` — prebuilt binaries (`asusfanctl`, `asusfangui`), systemd units, desktop template, and icon
+- `asusfanctl-linux-x86_64` — standalone headless `asusfanctl` binary for direct `install` and `uninstall`
+- `SHA256SUMS.txt` — SHA-256 digests covering both the release tarball and `asusfanctl-linux-x86_64`
 
-Run the installer as your **regular desktop user** (never with `su -`); `install.sh` downloads and SHA-256-verifies the tarball first and prompts for `sudo` only for root-owned system steps.
+Run `asusfanctl install` with `sudo` from your **regular desktop user session** (never via `su -`). `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all user-space writes and desktop/icon cache refreshes in `$HOME` (zero root writes or `chown` calls inside `$HOME`).
 
 ### Install Methods (Side-by-Side)
 
-| Option A: Manual Download & Inspect | Option B: One-Line Installer |
+| Option A: Standalone Release Binary (`asusfanctl install`) | Option B: Build & Install from Local Source |
 |---|---|
-| Download [`install.sh`](https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh), inspect it, then run `./install.sh` | Stream and execute the latest release installer directly via `curl ... \| bash` |
-| Best when reviewing scripts before execution | Fastest single-command setup; still SHA-256-verifies the tarball before `sudo` |
+| Download `asusfanctl-linux-x86_64` (and `SHA256SUMS.txt` to verify) from the [latest GitHub Release](https://github.com/mriza/asus-fan-setting/releases/latest), then run `sudo ./asusfanctl-linux-x86_64 install` | Build locally with `cargo build --release --workspace` and run `sudo ./target/release/asusfanctl install` |
+| Downloads and SHA-256-verifies the release tarball via pure-Rust HTTPS (`rustls`) before installing | Stages your local `target/release/` binaries, systemd units, desktop template, and icon automatically |
 
-```bash
-# Option A: Manual download & inspect
-curl -fsSLO https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh
-less install.sh && chmod +x install.sh && ./install.sh
+```text
+# Option A: Standalone release binary (download from GitHub Releases, verify, then install)
+sha256sum -c --ignore-missing SHA256SUMS.txt
+chmod +x asusfanctl-linux-x86_64
+sudo ./asusfanctl-linux-x86_64 install
 
-# Option B: One-line install
-curl -fsSL https://github.com/mriza/asus-fan-setting/releases/latest/download/install.sh | bash
+# To install a specific release tag (e.g., v0.8.0):
+sudo ./asusfanctl-linux-x86_64 install --version v0.8.0
+
+# Option B: Build and install from a local git checkout
+cargo build --release --workspace
+sudo ./target/release/asusfanctl install
 ```
-
-To install a specific version tag, set `ASUS_FAN_VERSION=v0.7.0`. When building from a local git checkout (`cargo build --release --workspace`), running `./install.sh` in the repository root detects and installs your local `target/release/` binaries automatically.
 
 ### Installed File Layout (Root vs. User-Space)
 
 - **Root CLI, Daemon & State:**
-  - `/opt/asus-fan-ctl/bin/asusfanctl` (symlinked at `/usr/local/bin/asusfanctl`)
+  - `/opt/asus-fan-ctl/bin/asusfanctl` (`0755`, symlinked at `/usr/local/bin/asusfanctl`)
   - `/opt/asus-fan-ctl/systemd/asus-fan-{boot,wake,watch}.service` (symlinked in `/etc/systemd/system/`)
-  - `/etc/sudoers.d/asusfanctl` (fixed 17-entry subcommand allowlist including `save-profile user1`, `save-profile user2`, and `clear-logs`, validated via `visudo`; `--state-dir` is forbidden under `sudo`)
+  - `/etc/sudoers.d/asusfanctl` (fixed 17-entry wildcard-free subcommand allowlist including `save-profile user1`, `save-profile user2`, and `clear-logs`, validated via `visudo`; `--state-dir` is forbidden under `sudo`, and `install`/`uninstall`/internal helpers are excluded)
   - `/var/lib/asus-fan-ctl/` (`config.json`, `profiles.json`, `factory_default.json`, `events.log`, `.events.lock`)
 - **User-Space Desktop GUI (`~/.local/` & `~/.config/`):**
   - `~/.local/bin/asusfangui`
@@ -109,40 +114,37 @@ To install a specific version tag, set `ASUS_FAN_VERSION=v0.7.0`. When building 
   - `~/.config/asusfangui/settings.json` (or `$XDG_CONFIG_HOME/asusfangui/settings.json`, storing user theme preference (`Follow System`/`Light`/`Dark`), polling interval, and system tray preferences)
   - `~/.config/autostart/asusfangui.desktop` (optional, created only when autostart is enabled in **Settings → General**, launching `asusfangui --minimized`)
 
-### Updating & Migrating from Python v1/v2
+### Updating & Migrating
 
-- **In-app updates (`v0.3.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update`, which verifies `install.sh` against `SHA256SUMS.txt` and executes `install.sh --from-updater` before automatically restarting `asusfangui`. `install.sh` drops privileges to your user account for all `~/.local/` writes and refreshes desktop/icon caches (including KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `install.sh` attempts to restart `asus-fan-watch.service` so fan drift protection stays active.
-- **Upgrading from Python v2 (`asus-fan-ctl` / `asus-fan-switcher`):** `install.sh` stops `asus-fan-watch.service`, removes old Python modules, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, and **preserves your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json` — no re-setup required!).
-- **Upgrading from legacy v1:** `install.sh` disables legacy units, archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/`, and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
+- **One-time manual upgrade (`v0.7.0 → v0.8.0`):** Because `v0.7.0` looks for the removed `install.sh` asset, upgrade once from `v0.7.0` to `v0.8.0` manually using `sudo ./asusfanctl-linux-x86_64 install` (or `sudo ./target/release/asusfanctl install` from a local build). Your existing `/var/lib/asus-fan-ctl/` JSON state and `~/.config/asusfangui/settings.json` are preserved automatically.
+- **Automatic in-app updates (`v0.8.0 → v0.9.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update` while Host stays alive, which downloads and SHA-256-verifies `asus-fan-setting-<tag>-linux-x86_64.tar.gz`, extracts it into a private `0700` temp directory under `/tmp`, and executes `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`. Only after `status == "updated"` does the UI child send `PrepareForUpdate`, wait for Host to release its D-Bus name, and relaunch `asusfangui`. `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all `~/.local/` writes and desktop/icon cache refreshes (including `hicolor` mtime touch and KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `WatchRestartGuard` restarts `asus-fan-watch.service` so fan drift protection stays active. **Operational note:** `self-update` executes the extracted `asusfanctl` binary from `/tmp`, so `/tmp` must not be mounted `noexec`.
+- **Upgrading from Python v1/v2 or legacy `v0.3–v0.7` installs:** `asusfanctl install` stops `asus-fan-watch.service`, removes old Python modules, `/opt/asus-fan-ctl/uninstall.sh`, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, while **preserving your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json`). For legacy v1 upgrades, it archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/` and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
 
-### Uninstall (`uninstall.sh`)
+### Uninstall (`sudo asusfanctl uninstall`)
 
-If you installed via `curl | bash` or a release tarball, run the installed uninstaller directly:
+To completely remove `asus-fan-setting` and restore factory fan control, run:
 
-```bash
-sudo /opt/asus-fan-ctl/uninstall.sh
+```text
+sudo asusfanctl uninstall
 ```
 
-Or from a repository checkout / extracted tarball:
-
-```bash
-./uninstall.sh
-```
-
-`uninstall.sh` stops active watcher services (`asus-fan-watch.service`, `asus-fan-watcher.service`) first, restores **Factory Default** fan curves (`asusfanctl reset` with legacy `asus-fan-ctl` fallback), disables and removes all current and legacy v1/v2 systemd units (including `*.wants` symlinks and `rog-fan-control.service`), removes `/usr/local/bin/` current & legacy binaries, `/etc/sudoers.d/` current & legacy rules, `/usr/share/applications/` & `/usr/local/share/applications/` legacy `.desktop` files, `/opt/asus-fan-ctl/`, `/var/lib/asus-fan-ctl/` (including `legacy-v1-backup/`), `~/.config/autostart/asusfangui.desktop`, and `~/.local/` current & legacy GUI binaries, icons, and desktop shortcuts.
+`asusfanctl uninstall` stops active watcher services (`asus-fan-watch.service`, `asus-fan-watcher.service`) first, restores **Factory Default** fan curves, drops privileges (`uid`/`gid` + `setgroups(0, null)`) via `/opt/asus-fan-ctl/bin/asusfanctl internal-remove-user-artifacts` before deleting `/opt/asus-fan-ctl/` (removing `~/.local/` current & legacy GUI binaries, icons including `asus-rog.png`, desktop shortcuts, `~/.config/asusfangui/`, and `~/.config/autostart/asusfangui.desktop`), disables and removes all current and legacy v1/v2/v3–v7 systemd units (including `*.wants` symlinks, `asus-fan-ctl.service`, and `rog-fan-control.service`), removes `/usr/local/bin/` current & legacy binaries, `/etc/sudoers.d/` current & legacy rules (including `rog-fan-ctl` and `rog-fan-switcher`), `/usr/share/applications/` & `/usr/local/share/applications/` legacy `.desktop` files, `/opt/asus-fan-ctl/` (including legacy `uninstall.sh`), and `/var/lib/asus-fan-ctl/` (including `legacy-v1-backup/`). If invoked as `root` without `SUDO_USER`/`TARGET_USER`, it still cleans system artifacts with a warning.
 
 ## CLI & GUI Usage
 
-```bash
-# Launch the native GPUI desktop window (or open from your application launcher)
+```text
+# Launch the 0%-GPU tray host (opens main window if no tray host, or starts minimized in tray with --minimized)
 ~/.local/bin/asusfangui
-
-# Launch directly into the system tray (falls back to showing the window if no tray host exists)
 ~/.local/bin/asusfangui --minimized
+
+# Or launch a specific GPUI child window directly:
+~/.local/bin/asusfangui --ui-window=main
 
 # Or control via headless CLI:
 asusfanctl status --with-curves
 asusfanctl logs --limit 200            # Read recent backend events (newest first, JSON)
+sudo ./asusfanctl-linux-x86_64 install  # Install or upgrade from release/local payload
+sudo asusfanctl uninstall               # Restore Factory Default and remove all artifacts
 sudo asusfanctl setup
 sudo asusfanctl set-mode auto          # Follow Power Mode (KDE Power Save -> Quiet)
 sudo asusfanctl set-mode balanced      # Lock Balanced curve
@@ -152,15 +154,16 @@ sudo asusfanctl save-profile user1 < profile.json   # Validate (>= factory floor
 sudo asusfanctl clear-logs             # Clear /var/lib/asus-fan-ctl/events.log (authorized sudoers entry)
 sudo asusfanctl sync --source cli     # Reapply current mode and log source label
 sudo asusfanctl check-update           # Query GitHub Releases for a newer version
-sudo asusfanctl self-update            # Download, SHA-256 verify, and install the latest release
+sudo asusfanctl self-update            # Download, SHA-256 verify, and install the latest release tarball
 sudo asusfanctl reset                  # Restore Factory Default & remove active custom config
 ```
 
 ## Building & Verification from Source
 
-```bash
-# Build release binaries
-cargo build --release --workspace
+```text
+# Formatting & lints
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 
 # Run unit & integration tests
 cargo test --workspace
@@ -168,16 +171,22 @@ cargo test --workspace
 # Run 100x explicit-state exhaustive BFS property checker (6 properties)
 cargo run --quiet -p asus-fan-core --example check_properties
 
-# Run 100x mutation verification (must report survived=0 and update verify/ledger.tsv)
+# Run 100x mutation verification (must report killed=13, survived=0 and update verify/ledger.tsv)
 cargo run --quiet -p asus-fan-core --example mutate
 
-# Verify headless CLI linkage (must report no GPU/GUI/OpenSSL libs)
+# Build release binaries & verify headless CLI linkage (zero GPU/GUI/OpenSSL libs)
+cargo build --release --workspace
 ldd target/release/asusfanctl
+
+# Verify zero .sh/.py files, zero python3 calls in crates/, and 0%-GPU host isolation
+test -z "$(git ls-files '*.sh' '*.py')"
+! grep -n "gpui" crates/asusfangui/src/host.rs
+! grep -rn "python3" crates/
 ```
 
 ## Roadmap
 
-- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), and `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening).
+- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening), and `v0.8.0` (0%-GPU split-process tray host + on-demand `--ui-window` GPUI child over bounded `16 KiB` JSON-line IPC, pure-Rust `asusfanctl install` / `uninstall` / tarball `self-update`, and zero `.sh`/`.py` files or `python3`/`bash`/`curl` dependencies).
 
 ## Documentation & Community
 

@@ -13,7 +13,7 @@ A clear and concise description of the problem.
 - **Linux distro & desktop environment** (e.g., Fedora 45 / KDE Plasma Wayland):
 - **Kernel version** (`uname -r`):
 - **`asusfanctl` version** (`asusfanctl --version`):
-- **Install method:** `install.sh` (`curl | bash` / manual) / local build
+- **Install method:** `asusfanctl install` (release binary) / local build
 
 ## Diagnostics
 Please paste the output of `asusfanctl status` (no secrets are included):
