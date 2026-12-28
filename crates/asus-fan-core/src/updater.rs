@@ -1,8 +1,8 @@
 //! Release update checking, SHA-256 verification, and pure-Rust tarball self-update.
 
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, Permissions};
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -18,7 +18,6 @@ pub const GITHUB_LATEST_API_URL: &str =
     "https://api.github.com/repos/mriza/asus-fan-setting/releases/latest";
 pub const GITHUB_DOWNLOAD_PREFIX: &str =
     "https://github.com/mriza/asus-fan-setting/releases/download/";
-pub const INSTALL_SCRIPT_ASSET_NAME: &str = "install.sh";
 pub const STANDALONE_CTL_ASSET_NAME: &str = "asusfanctl-linux-x86_64";
 pub const RELEASE_ASSET_SUFFIX: &str = "-linux-x86_64.tar.gz";
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
@@ -269,29 +268,111 @@ pub fn verify_sha256_bytes(data: &[u8], expected_hex: &str) -> Result<(), AsusFa
     Ok(())
 }
 
-/// Verifies `script_bytes` against `install.sh` in `checksums_text` before writing `dest_dir/install.sh` with mode `0o700`.
-pub fn write_verified_install_script(
-    script_bytes: &[u8],
-    checksums_text: &str,
-    dest_dir: &Path,
-) -> Result<PathBuf, AsusFanError> {
-    let expected = parse_sha256_for_asset(checksums_text, INSTALL_SCRIPT_ASSET_NAME)?;
-    verify_sha256_bytes(script_bytes, &expected)?;
+const MAX_EXTRACTED_PAYLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
-    let dest_path = dest_dir.join(INSTALL_SCRIPT_ASSET_NAME);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(&dest_path)?;
-    file.write_all(script_bytes)?;
-    file.sync_all()?;
-    fs::set_permissions(&dest_path, Permissions::from_mode(0o700))?;
-    Ok(dest_path)
+pub fn validate_release_archive_path(path: &Path) -> Result<(), AsusFanError> {
+    if path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Release tarball contains unsafe path: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Prevalidates a gzip/tar release archive before any filesystem extraction.
+pub fn validate_release_archive(tarball_bytes: &[u8]) -> Result<(), AsusFanError> {
+    let decoder = flate2::read::GzDecoder::new(tarball_bytes);
+    let mut archive = tar::Archive::new(decoder);
+    let mut top_dirs = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total_bytes = 0u64;
+
+    for entry in archive.entries().map_err(|err| {
+        AsusFanError::UpdateFailed(format!("Failed to read release tarball: {err}"))
+    })? {
+        let mut entry = entry.map_err(|err| {
+            AsusFanError::UpdateFailed(format!("Failed to read release tarball entry: {err}"))
+        })?;
+        let kind = entry.header().entry_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(AsusFanError::UpdateFailed(format!(
+                "Release tarball contains unsafe entry type: {:?}",
+                kind
+            )));
+        }
+
+        let path = entry.path().map_err(|err| {
+            AsusFanError::UpdateFailed(format!("Release tarball contains invalid path: {err}"))
+        })?;
+        validate_release_archive_path(&path)?;
+
+        let path_text = path.to_str().ok_or_else(|| {
+            AsusFanError::UpdateFailed(format!(
+                "Release tarball contains non-UTF-8 path: {}",
+                path.display()
+            ))
+        })?;
+        if !seen.insert(path_text.to_string()) {
+            return Err(AsusFanError::UpdateFailed(format!(
+                "Release tarball contains duplicate path: {}",
+                path.display()
+            )));
+        }
+
+        let mut components = path.components();
+        let first = components.next();
+        let top = first
+            .and_then(|component| component.as_os_str().to_str())
+            .ok_or_else(|| {
+                AsusFanError::UpdateFailed(format!(
+                    "Release tarball contains non-UTF-8 top-level path: {}",
+                    path.display()
+                ))
+            })?;
+        top_dirs.insert(top.to_string());
+
+        if kind.is_file() {
+            total_bytes = total_bytes.saturating_add(entry.size());
+            if total_bytes > MAX_EXTRACTED_PAYLOAD_BYTES {
+                return Err(AsusFanError::UpdateFailed(format!(
+                    "Release payload exceeds maximum allowed size ({MAX_EXTRACTED_PAYLOAD_BYTES} bytes)"
+                )));
+            }
+            let mut consumed = 0u64;
+            let mut sink = std::io::sink();
+            std::io::copy(&mut entry, &mut sink)
+                .map(|count| consumed = count)
+                .map_err(|err| {
+                    AsusFanError::UpdateFailed(format!(
+                        "Failed to validate release tarball data: {err}"
+                    ))
+                })?;
+            let _ = consumed;
+        }
+    }
+
+    if top_dirs.len() != 1 {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Expected exactly 1 top-level directory, found {}",
+            top_dirs.len()
+        )));
+    }
+
+    Ok(())
 }
 
 /// Verifies `tarball_bytes` against `expected_asset_name` in `checksums_text`,
-/// extracts it with `tar -xzf` into `dest_dir`, and returns the single top-level directory.
+/// prevalidates it, extracts it into `dest_dir`, and returns the single top-level directory.
 pub fn extract_verified_tarball(
     tarball_bytes: &[u8],
     expected_asset_name: &str,
@@ -300,44 +381,21 @@ pub fn extract_verified_tarball(
 ) -> Result<PathBuf, AsusFanError> {
     let expected_sha = parse_sha256_for_asset(checksums_text, expected_asset_name)?;
     verify_sha256_bytes(tarball_bytes, &expected_sha)?;
-
-    let archive_tmp = tempfile::Builder::new()
-        .prefix("asus-fan-archive-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()?;
-    let archive_path = archive_tmp.path().join(expected_asset_name);
-    let mut archive_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&archive_path)?;
-    archive_file.write_all(tarball_bytes)?;
-    archive_file.sync_all()?;
-    drop(archive_file);
+    validate_release_archive(tarball_bytes)?;
 
     fs::create_dir_all(dest_dir)?;
-    let output = Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(dest_dir)
-        .arg("--no-same-owner")
-        .output()?;
-    drop(archive_tmp);
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim()
-        } else {
-            stdout.trim()
-        };
-        return Err(AsusFanError::UpdateFailed(format!(
-            "Failed to extract release tarball ({}): {detail}",
-            output.status
-        )));
+    fs::set_permissions(dest_dir, Permissions::from_mode(0o700))?;
+    if fs::read_dir(dest_dir)?.next().is_some() {
+        return Err(AsusFanError::UpdateFailed(
+            "Release extraction destination must be empty".to_string(),
+        ));
     }
+
+    let decoder = flate2::read::GzDecoder::new(tarball_bytes);
+    let mut archive = tar::Archive::new(decoder);
+    archive.unpack(dest_dir).map_err(|err| {
+        AsusFanError::UpdateFailed(format!("Failed to extract release tarball: {err}"))
+    })?;
 
     let mut top_dirs = Vec::new();
     for entry in fs::read_dir(dest_dir)? {
@@ -489,10 +547,7 @@ fn parse_release_payload(raw_json: &[u8]) -> Result<ReleaseInfo, AsusFanError> {
         if asset.name == expected_tarball {
             validate_initial_download_url(&asset.browser_download_url)?;
             asset_name = asset.name.clone();
-        } else if asset.name == CHECKSUMS_ASSET_NAME
-            || asset.name == STANDALONE_CTL_ASSET_NAME
-            || asset.name == INSTALL_SCRIPT_ASSET_NAME
-        {
+        } else if asset.name == CHECKSUMS_ASSET_NAME || asset.name == STANDALONE_CTL_ASSET_NAME {
             validate_initial_download_url(&asset.browser_download_url)?;
         }
     }
@@ -585,6 +640,65 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckResult, 
     })
 }
 
+fn is_regular_extracted_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.file_type().is_file() {
+        return false;
+    }
+    let mode = metadata.permissions().mode() & 0o7777;
+    mode & (0o6000 | 0o1000) == 0 && mode & 0o111 != 0
+}
+
+fn mount_options_allow_exec(options: &str) -> bool {
+    !options.split(',').any(|option| option == "noexec")
+}
+
+fn ensure_exec_mount(path: &Path) -> Result<(), AsusFanError> {
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").map_err(|err| {
+        AsusFanError::UpdateFailed(format!("Unable to inspect executable mount: {err}"))
+    })?;
+    let mut longest: Option<(usize, &str)> = None;
+    for line in mountinfo.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(_mount_id) = fields.next() else {
+            continue;
+        };
+        let Some(_parent_id) = fields.next() else {
+            continue;
+        };
+        let Some(_major_minor) = fields.next() else {
+            continue;
+        };
+        let Some(_root) = fields.next() else { continue };
+        let Some(mount_point) = fields.next() else {
+            continue;
+        };
+        let mount_path = mount_point.replace("\\040", " ").replace("\\011", "\t");
+        let mount_path = Path::new(&mount_path);
+        if path.starts_with(mount_path) {
+            let len = mount_path.as_os_str().len();
+            if longest.is_none_or(|(old, _)| len > old) {
+                let options = line
+                    .split_once(" - ")
+                    .map(|(_, rest)| rest)
+                    .unwrap_or_default();
+                longest = Some((len, options));
+            }
+        }
+    }
+    if let Some((_, options)) = longest {
+        if !mount_options_allow_exec(options) {
+            return Err(AsusFanError::UpdateFailed(
+                "Update payload is on a noexec mount; refusing to execute extracted installer"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_sudo_user(sudo_user: &str) -> Result<(), AsusFanError> {
     if sudo_user.trim().is_empty()
         || sudo_user != sudo_user.trim()
@@ -644,7 +758,8 @@ pub fn run_self_update_via_installer(
     )?;
 
     let installer_bin = extracted_dir.join("asusfanctl");
-    if !installer_bin.is_file() {
+    ensure_exec_mount(&installer_bin)?;
+    if !is_regular_extracted_file(&installer_bin) {
         return Err(AsusFanError::UpdateFailed(format!(
             "Release tarball is missing asusfanctl binary in {}",
             extracted_dir.display()
@@ -681,4 +796,43 @@ pub fn run_self_update_via_installer(
         updated_from: current_ver.to_string(),
         updated_to: release.version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_regular_extracted_file, mount_options_allow_exec};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn mount_options_allow_exec_rejects_noexec() {
+        assert!(mount_options_allow_exec("rw,nosuid,nodev"));
+        assert!(!mount_options_allow_exec("rw,nosuid,nodev,noexec"));
+    }
+
+    #[test]
+    fn is_regular_extracted_file_rejects_directory_and_symlink() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let regular = temp.path().join("asusfanctl");
+        std::fs::write(&regular, b"binary").expect("write regular file");
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o755))
+            .expect("set executable");
+
+        let directory = temp.path().join("directory");
+        std::fs::create_dir(&directory).expect("create directory");
+
+        let symlink = temp.path().join("asusfanctl-link");
+        std::os::unix::fs::symlink(&regular, &symlink).expect("create symlink");
+
+        assert!(is_regular_extracted_file(&regular));
+
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o644))
+            .expect("set non-executable");
+        assert!(!is_regular_extracted_file(&regular));
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o755))
+            .expect("restore executable");
+
+        assert!(!is_regular_extracted_file(&directory));
+        assert!(!is_regular_extracted_file(&symlink));
+        assert!(!is_regular_extracted_file(&temp.path().join("missing")));
+    }
 }

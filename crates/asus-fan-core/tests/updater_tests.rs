@@ -10,8 +10,8 @@ use asus_fan_core::updater::{
     compare_versions, download_and_extract_release_payload, extract_verified_tarball,
     parse_sha256_for_asset, run_self_update_via_installer, validate_initial_download_url,
     validate_redirect_url, verify_sha256_bytes, UpdateRelation, CHECKSUMS_ASSET_NAME,
-    GITHUB_DOWNLOAD_PREFIX, GITHUB_LATEST_API_URL, INSTALL_SCRIPT_ASSET_NAME, MAX_TARBALL_BYTES,
-    RELEASE_ASSET_SUFFIX, STANDALONE_CTL_ASSET_NAME,
+    GITHUB_DOWNLOAD_PREFIX, GITHUB_LATEST_API_URL, MAX_TARBALL_BYTES, RELEASE_ASSET_SUFFIX,
+    STANDALONE_CTL_ASSET_NAME,
 };
 use asus_fan_core::APP_VERSION;
 
@@ -30,7 +30,6 @@ fn constants_match_hardcoded_github_endpoints() {
         GITHUB_DOWNLOAD_PREFIX,
         "https://github.com/mriza/asus-fan-setting/releases/download/"
     );
-    assert_eq!(INSTALL_SCRIPT_ASSET_NAME, "install.sh");
     assert_eq!(STANDALONE_CTL_ASSET_NAME, "asusfanctl-linux-x86_64");
     assert_eq!(RELEASE_ASSET_SUFFIX, "-linux-x86_64.tar.gz");
     assert_eq!(CHECKSUMS_ASSET_NAME, "SHA256SUMS.txt");
@@ -147,24 +146,25 @@ fn sha256_verification_rejects_mismatch_and_missing_entry() {
         Err(AsusFanError::UpdateFailed(_))
     ));
 
+    let tarball_asset = "asus-fan-setting-v0.8.10-linux-x86_64.tar.gz";
     let checksums = format!(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  asus-fan-setting-v0.3.1-linux-x86_64.tar.gz\n{digest}  install.sh\n"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  {STANDALONE_CTL_ASSET_NAME}\n{digest}  {tarball_asset}\n"
     );
     assert_eq!(
-        parse_sha256_for_asset(&checksums, "install.sh").unwrap(),
+        parse_sha256_for_asset(&checksums, tarball_asset).unwrap(),
         digest
     );
 
-    let binary_mode_checksums = format!("{upper_digest} *install.sh\n");
+    let binary_mode_checksums = format!("{upper_digest} *{tarball_asset}\n");
     assert_eq!(
-        parse_sha256_for_asset(&binary_mode_checksums, "install.sh").unwrap(),
+        parse_sha256_for_asset(&binary_mode_checksums, tarball_asset).unwrap(),
         digest
     );
 
     assert!(matches!(
         parse_sha256_for_asset(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n",
-            "install.sh"
+            tarball_asset
         ),
         Err(AsusFanError::UpdateFailed(_))
     ));
@@ -195,9 +195,42 @@ fn create_test_tarball(top_dir_name: &str, files: &[(&str, &[u8], u32)]) -> Vec<
 }
 
 #[test]
+fn validate_release_archive_rejects_traversal_and_symlinks() {
+    let staging = TempDir::new().expect("staging tempdir");
+
+    assert!(
+        asus_fan_core::updater::validate_release_archive_path(std::path::Path::new("../evil"))
+            .is_err()
+    );
+    assert!(
+        asus_fan_core::updater::validate_release_archive_path(std::path::Path::new("/tmp/evil"))
+            .is_err()
+    );
+
+    let symlink_archive = staging.path().join("symlink.tar.gz");
+    let gz = flate2::GzBuilder::new().write(
+        fs::File::create(&symlink_archive).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut builder = tar::Builder::new(gz);
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    header.set_link_name("/tmp/evil").unwrap();
+    header.set_mode(0o777);
+    header.set_cksum();
+    builder.append(&header, &mut &[][..]).unwrap();
+    builder.finish().unwrap();
+
+    let symlink = fs::read(&symlink_archive).unwrap();
+    let result = asus_fan_core::updater::validate_release_archive(&symlink);
+    assert!(result.is_err(), "symlink archive entry must be rejected");
+}
+
+#[test]
 fn extract_verified_tarball_refuses_tampered_archive_and_extracts_on_match() {
-    let asset_name = "asus-fan-setting-v0.8.0-linux-x86_64.tar.gz";
-    let top_dir_name = "asus-fan-setting-v0.8.0-linux-x86_64";
+    let asset_name = "asus-fan-setting-v0.8.10-linux-x86_64.tar.gz";
+    let top_dir_name = "asus-fan-setting-v0.8.10-linux-x86_64";
     let valid_tarball = create_test_tarball(
         top_dir_name,
         &[

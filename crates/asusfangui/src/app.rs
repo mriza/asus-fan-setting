@@ -1,16 +1,13 @@
 //! Application state, pure view-model helpers, telemetry polling, and privileged command dispatch.
 
-use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use asus_fan_core::controller::{FanController, StatusPayload};
+use asus_fan_core::controller::StatusPayload;
 use asus_fan_core::event_log::{EventLog, LogEntry, MAX_LOG_ENTRIES};
-use asus_fan_core::sensors::Temperatures;
-use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use asus_fan_core::updater::{check_latest_release, SelfUpdateResult};
 use asus_fan_core::APP_VERSION;
 use gpui::{
@@ -32,7 +29,8 @@ use crate::settings_store::{
     load_settings, resolve_settings_path, ThemeMode, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
 };
 use crate::tray::TrayHandle;
-use crate::tray_model::{should_minimize_on_close, TrayCommand, TraySnapshot};
+pub use crate::tray_model::format_gpu_temp;
+use crate::tray_model::{create_controller, should_minimize_on_close, TrayCommand, TraySnapshot};
 use crate::update_modal::{UpdateAction, UpdateEvent, UpdateModalState};
 use crate::views::MainWindowView;
 
@@ -115,18 +113,6 @@ pub fn manual_profile_label(id: &str) -> &'static str {
         .unwrap_or("Balanced")
 }
 
-/// Format GPU temperatures cleanly, preserving battery-safe sleeping state copy.
-pub fn format_gpu_temp(temps: &Temperatures) -> String {
-    match (temps.dgpu_c, temps.igpu_c, temps.dgpu_state.as_str()) {
-        (Some(dgpu), Some(igpu), _) => format!("{dgpu:.1}°C (dGPU) · iGPU {igpu:.1}°C"),
-        (Some(dgpu), None, _) => format!("{dgpu:.1}°C (dGPU)"),
-        (None, Some(igpu), "suspended") => format!("Sleeping (iGPU {igpu:.1}°C)"),
-        (None, None, "suspended") => "Sleeping".to_string(),
-        (None, Some(igpu), _) => format!("{igpu:.1}°C (iGPU)"),
-        (None, None, _) => "N/A".to_string(),
-    }
-}
-
 /// Short human-readable label for a fan channel name.
 fn channel_short_label(channel: &str) -> String {
     match channel {
@@ -181,16 +167,6 @@ pub fn apply_telemetry_into(
         *mode_choice = choice;
         *manual_profile = manual;
     }
-}
-
-fn create_controller() -> FanController {
-    let state_dir = env::var("ASUS_FAN_STATE_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR));
-    FanController::new(StateStore::new(state_dir), false)
 }
 
 struct LogUpdate {
@@ -1440,26 +1416,26 @@ mod tests {
         assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: true,
             status: "up_to_date".to_string(),
-            updated_from: "0.8.0".to_string(),
-            updated_to: "0.8.0".to_string(),
+            updated_from: "0.8.10".to_string(),
+            updated_to: "0.8.10".to_string(),
         })));
         assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: true,
             status: "ahead".to_string(),
             updated_from: "0.9.0".to_string(),
-            updated_to: "0.8.0".to_string(),
+            updated_to: "0.8.10".to_string(),
         })));
         assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: false,
             status: "updated".to_string(),
             updated_from: "0.7.0".to_string(),
-            updated_to: "0.8.0".to_string(),
+            updated_to: "0.8.10".to_string(),
         })));
         assert!(should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: true,
             status: "updated".to_string(),
             updated_from: "0.7.0".to_string(),
-            updated_to: "0.8.0".to_string(),
+            updated_to: "0.8.10".to_string(),
         })));
     }
 

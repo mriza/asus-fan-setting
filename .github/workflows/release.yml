@@ -115,10 +115,16 @@ jobs:
           chmod 0755 "${STAGE_DIR}/asusfanctl" "${STAGE_DIR}/asusfangui"
 
           tar -C dist -czf "dist/${TARBALL}" "${STAGE_NAME}"
-          if tar -tzf "dist/${TARBALL}" | grep -Eq '\.sh$'; then
-            echo "ERROR: shell scripts must not be packaged inside ${TARBALL}" >&2
+          if tar -tzf "dist/${TARBALL}" | grep -Eq '(^|/)[^/]+\.(sh|py)$'; then
+            echo "ERROR: shell or Python scripts must not be packaged inside ${TARBALL}" >&2
             exit 1
           fi
+          for REQUIRED in asusfanctl asusfangui systemd/asus-fan-boot.service systemd/asus-fan-wake.service systemd/asus-fan-watch.service desktop/asusfangui.desktop.in assets/asus-icon.png; do
+            if ! tar -tzf "dist/${TARBALL}" | grep -Eq "^${STAGE_NAME}/${REQUIRED}$"; then
+              echo "ERROR: tarball missing ${REQUIRED}" >&2
+              exit 1
+            fi
+          done
 
           cp target/release/asusfanctl dist/asusfanctl-linux-x86_64
           chmod 0755 dist/asusfanctl-linux-x86_64

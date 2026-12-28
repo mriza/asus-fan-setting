@@ -5,7 +5,7 @@
 | Version | Supported |
 | ------- | --------- |
 | `0.8.x` | Yes       |
-| `< 0.8` | No (please upgrade manually to `v0.8.0+` via `asusfanctl install`, or via **Tools → Check for Updates…** on `0.8.0+`) |
+| `< 0.8.10` | No (please upgrade manually to `v0.8.10+` via `asusfanctl install --version v0.8.10`, or via **Tools → Check for Updates…** on `0.8.10+`) |
 
 ## Reporting a Vulnerability
 

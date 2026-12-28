@@ -53,7 +53,7 @@ Universal dynamic `hwmon` fan curve controller and live CPU/GPU telemetry utilit
 7. **In-App Check for Updates (`Tools → Check for Updates…`):**
    - Checks GitHub Releases via HTTPS (`rustls`) with strict host/redirect validation (`github.com` / `*.githubusercontent.com`), verifies the release tarball (`asus-fan-setting-<tag>-linux-x86_64.tar.gz`) against `SHA256SUMS.txt` before `tar -xzf` extraction, and presents a 3-button modal: **`[Check Update]`**, **`[Update Now]`**, **`[Close]`** (with **`[Check Update]`** disabled and **`[Cancel]`** shown while checking; `[Update Now]` appears only when an update is available).
    - Running **`[Update Now]`** executes `sudo -n /usr/local/bin/asusfanctl self-update` while Host remains alive, sending `PrepareForUpdate` over IPC only after `status == "updated"` so Host releases its tray D-Bus name cleanly and relaunches the new `asusfangui`. Because `self-update` executes the extracted `asusfanctl` binary from `/tmp`, `/tmp` must not be mounted `noexec`.
-   - **Upgrading from `v0.7.0 → v0.8.0`:** Perform a one-time manual upgrade via `sudo ./asusfanctl-linux-x86_64 install` (because `v0.7.0` looks for the removed `install.sh` asset); automatic **`[Update Now]`** resumes in pure Rust for `v0.8.0 → v0.9.0+`.
+   - **Upgrading from `v0.7.0 → v0.8.10`:** Perform a one-time manual upgrade via `sudo ./asusfanctl-linux-x86_64 install --version v0.8.10` (because `v0.7.0` looks for the removed `install.sh` asset); automatic **`[Update Now]`** resumes in pure Rust for `v0.8.10 → v0.9.0+`.
 
 ## Baseline Fan Curves (Reference Hardware: Zephyrus G14 `GA401IV`)
 
@@ -92,8 +92,8 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 chmod +x asusfanctl-linux-x86_64
 ./asusfanctl-linux-x86_64 install
 
-# To install a specific release tag (e.g., v0.8.0):
-./asusfanctl-linux-x86_64 install --version v0.8.0
+# To install a specific release tag (e.g., v0.8.10):
+./asusfanctl-linux-x86_64 install --version v0.8.10
 
 # Option B: Build and install from a local git checkout
 cargo build --release --workspace
@@ -116,8 +116,8 @@ cargo build --release --workspace
 
 ### Updating & Migrating
 
-- **One-time manual upgrade (`v0.7.0 → v0.8.0`):** Because `v0.7.0` looks for the removed `install.sh` asset, upgrade once from `v0.7.0` to `v0.8.0` manually using `sudo ./asusfanctl-linux-x86_64 install` (or `sudo ./target/release/asusfanctl install` from a local build). Your existing `/var/lib/asus-fan-ctl/` JSON state and `~/.config/asusfangui/settings.json` are preserved automatically.
-- **Automatic in-app updates (`v0.8.0 → v0.9.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update` while Host stays alive, which downloads and SHA-256-verifies `asus-fan-setting-<tag>-linux-x86_64.tar.gz`, extracts it into a private `0700` temp directory under `/tmp`, and executes `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`. Only after `status == "updated"` does the UI child send `PrepareForUpdate`, wait for Host to release its D-Bus name, and relaunch `asusfangui`. `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all `~/.local/` writes and desktop/icon cache refreshes (including `hicolor` mtime touch and KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `WatchRestartGuard` restarts `asus-fan-watch.service` so fan drift protection stays active. **Operational note:** `self-update` executes the extracted `asusfanctl` binary from `/tmp`, so `/tmp` must not be mounted `noexec`.
+- **One-time manual upgrade (`v0.7.0 → v0.8.10`):** Because `v0.7.0` looks for the removed `install.sh` asset, upgrade once manually using `./asusfanctl-linux-x86_64 install --version v0.8.10` (or `./target/release/asusfanctl install --version v0.8.10` from a local build; both self-escalate via `sudo` after verifying the payload, and invoking with `sudo` directly also works). Your existing `/var/lib/asus-fan-ctl/` JSON state and `~/.config/asusfangui/settings.json` are preserved automatically.
+- **Automatic in-app updates (`v0.8.10 → v0.9.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update` while Host stays alive, which downloads and SHA-256-verifies `asus-fan-setting-<tag>-linux-x86_64.tar.gz`, extracts it into a private `0700` temp directory under `/tmp`, and executes `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`. Only after `status == "updated"` does the UI child send `PrepareForUpdate`, wait for Host to release its D-Bus name, and relaunch `asusfangui`. `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all `~/.local/` writes and desktop/icon cache refreshes (including `hicolor` mtime touch and KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `WatchRestartGuard` restarts `asus-fan-watch.service` so fan drift protection stays active. **Operational note:** `self-update` executes the extracted `asusfanctl` binary from `/tmp`, so `/tmp` must not be mounted `noexec`.
 - **Upgrading from Python v1/v2 or legacy `v0.3–v0.7` installs:** `asusfanctl install` stops `asus-fan-watch.service`, removes old Python modules, `/opt/asus-fan-ctl/uninstall.sh`, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, while **preserving your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json`). For legacy v1 upgrades, it archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/` and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
 
 ### Uninstall (`asusfanctl uninstall`)
@@ -186,7 +186,7 @@ test -z "$(git ls-files '*.sh' '*.py')"
 
 ## Roadmap
 
-- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening), and `v0.8.0` (0%-GPU split-process tray host + on-demand `--ui-window` GPUI child over bounded `16 KiB` JSON-line IPC, pure-Rust `asusfanctl install` / `uninstall` / tarball `self-update`, and zero `.sh`/`.py` files or `python3`/`bash`/`curl` dependencies).
+- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening), and `v0.8.10` (0%-GPU split-process tray host + on-demand `--ui-window` GPUI child over bounded `16 KiB` JSON-line IPC, pure-Rust `asusfanctl install` / `uninstall` / tarball `self-update`, and zero `.sh`/`.py` files or `python3`/`bash`/`curl` dependencies).
 
 ## Documentation & Community
 

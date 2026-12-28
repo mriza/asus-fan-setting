@@ -573,12 +573,25 @@ fn resolve_target_user(
     Ok(Some(user))
 }
 
+fn find_system_program(name: &str) -> Option<PathBuf> {
+    for dir in STANDARD_SYSTEM_BIN_DIRS {
+        let candidate = Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn find_program(candidates: &[&str], name: &str) -> Option<PathBuf> {
     for abs in candidates {
         let p = Path::new(abs);
         if p.is_file() {
             return Some(p.to_path_buf());
         }
+    }
+    if current_euid() == 0 {
+        return None;
     }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -590,8 +603,13 @@ fn find_program(candidates: &[&str], name: &str) -> Option<PathBuf> {
     None
 }
 
+const STANDARD_SYSTEM_BIN_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
 fn run_systemctl(args: &[&str]) -> bool {
-    Command::new("systemctl")
+    let Some(program) = find_system_program("systemctl") else {
+        return false;
+    };
+    Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -604,7 +622,7 @@ fn run_systemctl(args: &[&str]) -> bool {
 fn run_as_target_user(
     target_user: &TargetUser,
     program: &Path,
-    args: &[&str],
+    args: &[&OsStr],
     stdin_source: StdinSource<'_>,
 ) -> Result<(), AsusFanError> {
     let mut cmd = Command::new(program);
@@ -628,13 +646,18 @@ fn run_as_target_user(
     if current_euid() == 0 {
         let uid = target_user.uid;
         let gid = target_user.gid;
-        cmd.uid(uid).gid(gid);
         cmd.env("HOME", &target_user.home);
         cmd.env("USER", &target_user.name);
         cmd.env("LOGNAME", &target_user.name);
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::setgroups(0, std::ptr::null()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setgid(gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setuid(uid) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -671,8 +694,8 @@ fn run_as_target_user(
     Ok(())
 }
 
-fn run_user_tool_best_effort(target_user: &TargetUser, name: &str, args: &[&str]) {
-    let Some(tool) = find_program(&[], name) else {
+fn run_user_tool_best_effort(target_user: &TargetUser, name: &str, args: &[&OsStr]) {
+    let Some(tool) = find_system_program(name) else {
         return;
     };
     let mut cmd = Command::new(tool);
@@ -681,13 +704,20 @@ fn run_user_tool_best_effort(target_user: &TargetUser, name: &str, args: &[&str]
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if current_euid() == 0 {
-        cmd.uid(target_user.uid).gid(target_user.gid);
+        let uid = target_user.uid;
+        let gid = target_user.gid;
         cmd.env("HOME", &target_user.home);
         cmd.env("USER", &target_user.name);
         cmd.env("LOGNAME", &target_user.name);
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::setgroups(0, std::ptr::null()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setgid(gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setuid(uid) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -701,25 +731,37 @@ fn refresh_user_desktop_caches(target_user: &TargetUser, root_is_empty: bool) {
     let apps_dir = target_user.home.join(".local/share/applications");
     let hicolor_dir = target_user.home.join(".local/share/icons/hicolor");
     if apps_dir.is_dir() {
-        if let Some(apps_str) = apps_dir.to_str() {
-            run_user_tool_best_effort(target_user, "update-desktop-database", &[apps_str]);
-        }
+        run_user_tool_best_effort(
+            target_user,
+            "update-desktop-database",
+            &[apps_dir.as_os_str()],
+        );
     }
     if hicolor_dir.is_dir() {
-        if let Some(hicolor_str) = hicolor_dir.to_str() {
-            run_user_tool_best_effort(target_user, "touch", &["-c", hicolor_str]);
-            run_user_tool_best_effort(
-                target_user,
-                "gtk-update-icon-cache",
-                &["-f", "-t", hicolor_str],
-            );
-        }
+        run_user_tool_best_effort(
+            target_user,
+            "touch",
+            &[OsStr::new("-c"), hicolor_dir.as_os_str()],
+        );
+        run_user_tool_best_effort(
+            target_user,
+            "gtk-update-icon-cache",
+            &[OsStr::new("-f"), OsStr::new("-t"), hicolor_dir.as_os_str()],
+        );
     }
     if root_is_empty {
-        if find_program(&[], "kbuildsycoca6").is_some() {
-            run_user_tool_best_effort(target_user, "kbuildsycoca6", &["--noincremental"]);
-        } else if find_program(&[], "kbuildsycoca5").is_some() {
-            run_user_tool_best_effort(target_user, "kbuildsycoca5", &["--noincremental"]);
+        if find_system_program("kbuildsycoca6").is_some() {
+            run_user_tool_best_effort(
+                target_user,
+                "kbuildsycoca6",
+                &[OsStr::new("--noincremental")],
+            );
+        } else if find_system_program("kbuildsycoca5").is_some() {
+            run_user_tool_best_effort(
+                target_user,
+                "kbuildsycoca5",
+                &[OsStr::new("--noincremental")],
+            );
         }
     }
 }
@@ -817,9 +859,26 @@ fn install_sudoers_rule(target_user: &str, sudoers_dir: &Path) -> Result<(), Asu
 }
 
 fn verify_payload_dir(dir: &Path) -> bool {
-    REQUIRED_PAYLOAD_FILES
-        .iter()
-        .all(|rel| dir.join(rel).is_file())
+    REQUIRED_PAYLOAD_FILES.iter().all(|rel| {
+        let path = dir.join(rel);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() {
+            return false;
+        }
+
+        let mode = metadata.permissions().mode() & 0o7777;
+        if mode & (0o6000 | 0o1000) != 0 {
+            return false;
+        }
+
+        if *rel == "asusfanctl" || *rel == "asusfangui" {
+            mode & 0o111 != 0
+        } else {
+            mode == 0o644
+        }
+    })
 }
 
 fn try_stage_repo_payload(repo_dir: &Path) -> Result<Option<(PathBuf, TempDir)>, AsusFanError> {
@@ -960,7 +1019,14 @@ fn build_sudo_uninstall_args(target_user: &str, current_exe: &Path) -> Vec<OsStr
 }
 
 fn run_sudo_command(args: &[OsString], action: &str) -> Result<(), AsusFanError> {
-    let status = Command::new("sudo").args(args).status().map_err(|err| {
+    let sudo = ["/usr/bin/sudo", "/bin/sudo"]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            AsusFanError::PrivilegeError(format!("Unable to locate sudo for {action}"))
+        })?;
+    let status = Command::new(sudo).args(args).status().map_err(|err| {
         AsusFanError::PrivilegeError(format!("Failed to run sudo for {action}: {err}"))
     })?;
     if !status.success() {
@@ -1086,19 +1152,15 @@ pub fn run_install(
     atomic_symlink(&ctl_target, &usr_local_bin.join("asusfanctl"))?;
 
     // 3. Stream user-space artifacts through the world-executable root-owned helper as target_user.
-    let gui_bin_str = gui_bin.to_string_lossy().into_owned();
-    let gui_icon_str = gui_icon.to_string_lossy().into_owned();
-    let gui_desktop_str = gui_desktop.to_string_lossy().into_owned();
-
     run_as_target_user(
         &target_user,
         &opt_asusfanctl,
         &[
-            "internal-write-user-file",
-            "--dest",
-            &gui_bin_str,
-            "--mode",
-            "0755",
+            OsStr::new("internal-write-user-file"),
+            OsStr::new("--dest"),
+            gui_bin.as_os_str(),
+            OsStr::new("--mode"),
+            OsStr::new("0755"),
         ],
         StdinSource::File(&payload_dir.join("asusfangui")),
     )?;
@@ -1106,11 +1168,11 @@ pub fn run_install(
         &target_user,
         &opt_asusfanctl,
         &[
-            "internal-write-user-file",
-            "--dest",
-            &gui_icon_str,
-            "--mode",
-            "0644",
+            OsStr::new("internal-write-user-file"),
+            OsStr::new("--dest"),
+            gui_icon.as_os_str(),
+            OsStr::new("--mode"),
+            OsStr::new("0644"),
         ],
         StdinSource::File(&payload_dir.join("assets/asus-icon.png")),
     )?;
@@ -1118,16 +1180,20 @@ pub fn run_install(
         &target_user,
         &opt_asusfanctl,
         &[
-            "internal-write-user-file",
-            "--dest",
-            &gui_desktop_str,
-            "--mode",
-            "0644",
+            OsStr::new("internal-write-user-file"),
+            OsStr::new("--dest"),
+            gui_desktop.as_os_str(),
+            OsStr::new("--mode"),
+            OsStr::new("0644"),
         ],
         StdinSource::Bytes(desktop_rendered.as_bytes()),
     )?;
 
-    run_user_tool_best_effort(&target_user, "desktop-file-validate", &[&gui_desktop_str]);
+    run_user_tool_best_effort(
+        &target_user,
+        "desktop-file-validate",
+        &[gui_desktop.as_os_str()],
+    );
     refresh_user_desktop_caches(&target_user, root_is_empty);
 
     // 4. Preserve JSON state, archive v1 state files, and remove legacy Python v1/v2 artifacts.
@@ -1310,11 +1376,14 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
     if let Some(ref user) = target_user {
         if user.home.is_dir() {
             let helper = resolve_uninstall_helper_path(&root_prefix);
-            let home_str = user.home.to_string_lossy().into_owned();
             if let Err(err) = run_as_target_user(
                 user,
                 &helper,
-                &["internal-remove-user-artifacts", "--home", &home_str],
+                &[
+                    OsStr::new("internal-remove-user-artifacts"),
+                    OsStr::new("--home"),
+                    user.home.as_os_str(),
+                ],
                 StdinSource::Null,
             ) {
                 eprintln!(
@@ -1361,7 +1430,7 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
     remove_dir_or_symlink(&state_dir)?;
 
     if root_is_empty {
-        if let Some(tool) = find_program(&[], "update-desktop-database") {
+        if let Some(tool) = find_system_program("update-desktop-database") {
             for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
                 let _ = Command::new(&tool)
                     .arg(dir)
@@ -1383,6 +1452,76 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn verify_payload_dir_rejects_symlinks_and_unexecutable_binaries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = dir.path();
+        for rel in REQUIRED_PAYLOAD_FILES {
+            let path = payload.join(rel);
+            fs::create_dir_all(path.parent().expect("payload parent")).expect("mkdir payload");
+            fs::write(&path, b"payload").expect("write payload");
+            let mode = if *rel == "asusfanctl" || *rel == "asusfangui" {
+                0o755
+            } else {
+                0o644
+            };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("set mode");
+        }
+
+        assert!(verify_payload_dir(payload));
+
+        fs::remove_file(payload.join("asusfanctl")).expect("remove binary");
+        let target = payload.join("asusfangui");
+        symlink(&target, payload.join("asusfanctl")).expect("create symlink");
+        assert!(
+            !verify_payload_dir(payload),
+            "symlink payload must be rejected"
+        );
+
+        fs::remove_file(payload.join("asusfanctl")).expect("remove symlink");
+        fs::write(payload.join("asusfanctl"), b"payload").expect("write binary");
+        fs::set_permissions(
+            payload.join("asusfanctl").as_path(),
+            fs::Permissions::from_mode(0o644),
+        )
+        .expect("set bad mode");
+        assert!(
+            !verify_payload_dir(payload),
+            "non-executable binary must be rejected"
+        );
+    }
+
+    #[test]
+    fn find_system_program_never_falls_back_to_path() {
+        let resolver = |name: &str| {
+            let candidates: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+            candidates
+                .iter()
+                .map(|dir| Path::new(dir).join(name))
+                .find(|path| path.is_file())
+        };
+
+        assert_eq!(resolver("definitely-not-a-real-system-tool-xyz"), None);
+        std::env::set_var("PATH", "/tmp");
+        assert_eq!(
+            find_system_program("definitely-not-a-real-system-tool-xyz"),
+            None
+        );
+        std::env::remove_var("PATH");
+    }
+
+    #[test]
+    fn run_as_target_user_drops_to_desktop_user() {
+        if current_euid() != 0 {
+            return;
+        }
+        let username = std::env::var("SUDO_USER").unwrap_or_else(|_| "mriza".to_string());
+        let target = lookup_user_by_name(&username).expect("desktop user lookup should succeed");
+        let id = find_system_program("id").unwrap_or_else(|| PathBuf::from("/usr/bin/id"));
+        run_as_target_user(&target, &id, &[OsStr::new("-u")], StdinSource::Null)
+            .expect("root should drop privileges and execute as target user");
+    }
 
     #[test]
     fn validate_target_username_rejects_empty_root_slashes_and_whitespace() {
@@ -1623,7 +1762,11 @@ mod tests {
             payload_dir: Some(dir.path().join("missing-payload")),
             ..Default::default()
         };
-        assert!(run_install(&opts, &env).is_err());
+        let err = run_install(&opts, &env).expect_err("root target must be rejected");
+        assert!(
+            matches!(err, AsusFanError::PrivilegeError(ref msg) if msg.contains("root")),
+            "expected PrivilegeError mentioning reserved root target, got: {err:?}"
+        );
 
         // Uninstall removes all system/legacy artifacts under test root even without target user.
         let legacy_files = [
@@ -1737,6 +1880,12 @@ mod tests {
             let p = payload.join(rel);
             fs::create_dir_all(p.parent().expect("parent")).expect("mkdir payload parent");
             fs::write(&p, b"dummy").expect("write payload file");
+            let mode = if *rel == "asusfanctl" || *rel == "asusfangui" {
+                0o755
+            } else {
+                0o644
+            };
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).expect("set payload mode");
         }
 
         let mut env = HashMap::new();
@@ -1750,7 +1899,11 @@ mod tests {
             payload_dir: Some(payload),
             ..Default::default()
         };
-        assert!(run_install(&opts, &env).is_err());
+        let err = run_install(&opts, &env).expect_err("symlinked home ancestor must fail");
+        assert!(
+            matches!(err, AsusFanError::PrivilegeError(ref msg) if msg.contains("symlink")),
+            "expected PrivilegeError mentioning symlink, got: {err:?}"
+        );
         assert!(!root.join("etc/sudoers.d/asusfanctl").exists());
         assert!(!root.join("opt/asus-fan-ctl").exists());
         assert!(!root.join("usr/local/bin/asusfanctl").exists());
