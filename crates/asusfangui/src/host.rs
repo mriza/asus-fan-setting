@@ -43,7 +43,7 @@ extern "C" fn handle_stop_signal(_sig: libc::c_int) {
 
 fn install_signal_handlers() {
     STOP_REQUESTED.store(false, Ordering::Release);
-    // SAFETY: `sigaction` is initialized to zero, `sa_handler` points to an
+    // SAFETY: `sigaction` is initialized to zero, `sa_sigaction` points to an
     // async-signal-safe function that only performs a lock-free atomic store.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
@@ -77,6 +77,11 @@ fn should_reopen_after_watcher_lost(
 /// Decide whether the main UI window should be opened immediately on Host startup.
 fn should_open_main_at_startup(minimized: bool, available_at_start: bool) -> bool {
     !(minimized && available_at_start)
+}
+
+/// Decide whether an IPC event belongs to the currently active UI child.
+fn is_active_child_event(active_id: Option<u64>, event_id: u64) -> bool {
+    active_id == Some(event_id)
 }
 
 /// Format GPU temperatures cleanly, preserving battery-safe sleeping state copy.
@@ -121,11 +126,28 @@ enum TelemetrySignal {
     Stop,
 }
 
+struct ModeBusyGuard {
+    busy: Arc<AtomicBool>,
+    telemetry_tx: mpsc::Sender<TelemetrySignal>,
+}
+
+impl Drop for ModeBusyGuard {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+        let _ = self.telemetry_tx.send(TelemetrySignal::Refresh);
+    }
+}
+
 enum HostEvent {
     Tray(TrayCommand),
     TrayDisconnected,
-    FromUi(UiToHost),
-    ChildStdoutClosed,
+    FromUi {
+        child_id: u64,
+        msg: UiToHost,
+    },
+    ChildStdoutClosed {
+        child_id: u64,
+    },
     ModeApplyDone {
         mode: String,
         result: Result<String, String>,
@@ -133,6 +155,7 @@ enum HostEvent {
 }
 
 struct UiChild {
+    id: u64,
     child: Child,
     stdin: ChildStdin,
     _reader_thread: Option<JoinHandle<()>>,
@@ -179,6 +202,7 @@ impl UiChild {
 }
 
 fn spawn_ui_child(
+    child_id: u64,
     view: InitialView,
     events_tx: mpsc::Sender<HostEvent>,
     tray_available: bool,
@@ -223,15 +247,16 @@ fn spawn_ui_child(
                         continue;
                     }
                 };
-                if events_tx.send(HostEvent::FromUi(msg)).is_err() {
+                if events_tx.send(HostEvent::FromUi { child_id, msg }).is_err() {
                     return;
                 }
             }
-            let _ = events_tx.send(HostEvent::ChildStdoutClosed);
+            let _ = events_tx.send(HostEvent::ChildStdoutClosed { child_id });
         })
         .ok();
 
     let mut ui_child = UiChild {
+        id: child_id,
         child,
         stdin,
         _reader_thread: reader_thread,
@@ -254,23 +279,26 @@ fn reap_if_exited(ui_child: &mut Option<UiChild>) -> bool {
 
 fn send_or_spawn_child(
     ui_child: &mut Option<UiChild>,
+    next_child_id: &mut u64,
     events_tx: &mpsc::Sender<HostEvent>,
     tray_available: bool,
     existing_msg: HostToUi,
     spawn_view: InitialView,
     after_spawn_msg: Option<HostToUi>,
-) {
+) -> bool {
     let _ = reap_if_exited(ui_child);
     if let Some(child) = ui_child.as_mut() {
         if child.send(&existing_msg).is_ok() {
-            return;
+            return true;
         }
         // Broken pipe means the child is exiting; reap briefly before replacing it.
         child.wait_bounded(Duration::from_millis(250), true);
         *ui_child = None;
     }
 
-    match spawn_ui_child(spawn_view, events_tx.clone(), tray_available) {
+    let child_id = *next_child_id;
+    *next_child_id = next_child_id.wrapping_add(1);
+    match spawn_ui_child(child_id, spawn_view, events_tx.clone(), tray_available) {
         Ok(mut child) => {
             if let Some(msg) = after_spawn_msg {
                 if let Err(err) = child.send(&msg) {
@@ -278,9 +306,11 @@ fn send_or_spawn_child(
                 }
             }
             *ui_child = Some(child);
+            true
         }
         Err(err) => {
             eprintln!("asusfangui: failed to spawn UI child for {spawn_view:?}: {err}");
+            false
         }
     }
 }
@@ -389,11 +419,19 @@ pub fn run_host(minimized: bool) -> i32 {
         .ok();
 
     let mut ui_child: Option<UiChild> = None;
+    let mut next_child_id: u64 = 1;
     let mut tray_disconnected = false;
     let mut watcher_lost_deadline: Option<Instant> = None;
 
     if should_open_main_at_startup(minimized, available_at_start) {
-        match spawn_ui_child(InitialView::Main, events_tx.clone(), tray.is_available()) {
+        let child_id = next_child_id;
+        next_child_id = next_child_id.wrapping_add(1);
+        match spawn_ui_child(
+            child_id,
+            InitialView::Main,
+            events_tx.clone(),
+            tray.is_available(),
+        ) {
             Ok(child) => ui_child = Some(child),
             Err(err) => {
                 eprintln!("asusfangui: failed to spawn initial main UI child: {err}");
@@ -438,8 +476,9 @@ pub fn run_host(minimized: bool) -> i32 {
             live_tray,
         ) {
             watcher_lost_deadline = None;
-            send_or_spawn_child(
+            if !send_or_spawn_child(
                 &mut ui_child,
+                &mut next_child_id,
                 &events_tx,
                 false,
                 HostToUi::OpenView {
@@ -447,7 +486,11 @@ pub fn run_host(minimized: bool) -> i32 {
                 },
                 InitialView::Main,
                 None,
-            );
+            ) {
+                tray.shutdown();
+                stop_telemetry_thread(&telemetry_tx, telemetry_thread);
+                return 1;
+            }
         }
 
         let base_wait = if ui_child.is_some() {
@@ -470,8 +513,9 @@ pub fn run_host(minimized: bool) -> i32 {
             HostEvent::Tray(cmd) => match cmd {
                 TrayCommand::ShowMainWindow => {
                     watcher_lost_deadline = None;
-                    send_or_spawn_child(
+                    let _ = send_or_spawn_child(
                         &mut ui_child,
+                        &mut next_child_id,
                         &events_tx,
                         live_tray,
                         HostToUi::OpenView {
@@ -483,8 +527,9 @@ pub fn run_host(minimized: bool) -> i32 {
                 }
                 TrayCommand::ToggleMainWindow => {
                     watcher_lost_deadline = None;
-                    send_or_spawn_child(
+                    let _ = send_or_spawn_child(
                         &mut ui_child,
+                        &mut next_child_id,
                         &events_tx,
                         live_tray,
                         HostToUi::ToggleMainWindow,
@@ -494,8 +539,9 @@ pub fn run_host(minimized: bool) -> i32 {
                 }
                 TrayCommand::OpenSettings => {
                     watcher_lost_deadline = None;
-                    send_or_spawn_child(
+                    let _ = send_or_spawn_child(
                         &mut ui_child,
+                        &mut next_child_id,
                         &events_tx,
                         live_tray,
                         HostToUi::OpenView {
@@ -507,8 +553,9 @@ pub fn run_host(minimized: bool) -> i32 {
                 }
                 TrayCommand::OpenLogs => {
                     watcher_lost_deadline = None;
-                    send_or_spawn_child(
+                    let _ = send_or_spawn_child(
                         &mut ui_child,
+                        &mut next_child_id,
                         &events_tx,
                         live_tray,
                         HostToUi::OpenView {
@@ -520,8 +567,9 @@ pub fn run_host(minimized: bool) -> i32 {
                 }
                 TrayCommand::OpenCheckUpdate => {
                     watcher_lost_deadline = None;
-                    send_or_spawn_child(
+                    let _ = send_or_spawn_child(
                         &mut ui_child,
+                        &mut next_child_id,
                         &events_tx,
                         live_tray,
                         HostToUi::OpenView {
@@ -540,10 +588,17 @@ pub fn run_host(minimized: bool) -> i32 {
                     let _ = telemetry_tx.send(TelemetrySignal::Refresh);
                     let mode_tx = events_tx.clone();
                     let mode_arg = mode.clone();
+                    let busy_for_worker = Arc::clone(&mode_busy);
+                    let telemetry_for_worker = telemetry_tx.clone();
                     let spawned = thread::Builder::new()
                         .name("asusfan-host-mode".to_string())
                         .spawn(move || {
+                            let guard = ModeBusyGuard {
+                                busy: busy_for_worker,
+                                telemetry_tx: telemetry_for_worker,
+                            };
                             let result = run_privileged_cmd(&["set-mode", &mode_arg]);
+                            drop(guard);
                             let _ = mode_tx.send(HostEvent::ModeApplyDone {
                                 mode: mode_arg,
                                 result,
@@ -555,8 +610,9 @@ pub fn run_host(minimized: bool) -> i32 {
                         let message = format!(
                             "Failed to switch mode to '{mode}': could not spawn worker: {err}"
                         );
-                        send_or_spawn_child(
+                        let _ = send_or_spawn_child(
                             &mut ui_child,
+                            &mut next_child_id,
                             &events_tx,
                             live_tray,
                             HostToUi::ExternalError {
@@ -600,13 +656,12 @@ pub fn run_host(minimized: bool) -> i32 {
                 }
             }
             HostEvent::ModeApplyDone { mode, result } => {
-                mode_busy.store(false, Ordering::Release);
-                let _ = telemetry_tx.send(TelemetrySignal::Refresh);
                 if let Err(err) = result {
                     let message =
                         format_command_error(&format!("Failed to switch mode to '{mode}'"), &err);
-                    send_or_spawn_child(
+                    let _ = send_or_spawn_child(
                         &mut ui_child,
+                        &mut next_child_id,
                         &events_tx,
                         live_tray,
                         HostToUi::ExternalError {
@@ -617,37 +672,47 @@ pub fn run_host(minimized: bool) -> i32 {
                     );
                 }
             }
-            HostEvent::FromUi(msg) => match msg {
-                UiToHost::ReloadSettings => {
-                    let (next_minimize, next_poll_secs) = load_current_settings();
-                    minimize_to_tray = next_minimize;
-                    poll_interval_secs.store(next_poll_secs, Ordering::Relaxed);
-                    let _ = telemetry_tx.send(TelemetrySignal::Refresh);
+            HostEvent::FromUi { child_id, msg } => {
+                if !is_active_child_event(ui_child.as_ref().map(|c| c.id), child_id) {
+                    continue;
                 }
-                UiToHost::RefreshTelemetry => {
-                    let _ = telemetry_tx.send(TelemetrySignal::Refresh);
-                }
-                UiToHost::PrepareForUpdate => {
-                    tray.shutdown();
-                    if let Some(mut child) = ui_child.take() {
-                        if let Err(err) = child.send(&HostToUi::UpdateReady) {
-                            eprintln!("asusfangui: failed to send UpdateReady to UI child: {err}");
+                match msg {
+                    UiToHost::ReloadSettings => {
+                        let (next_minimize, next_poll_secs) = load_current_settings();
+                        minimize_to_tray = next_minimize;
+                        poll_interval_secs.store(next_poll_secs, Ordering::Relaxed);
+                        let _ = telemetry_tx.send(TelemetrySignal::Refresh);
+                    }
+                    UiToHost::RefreshTelemetry => {
+                        let _ = telemetry_tx.send(TelemetrySignal::Refresh);
+                    }
+                    UiToHost::PrepareForUpdate => {
+                        tray.shutdown();
+                        if let Some(mut child) = ui_child.take() {
+                            if let Err(err) = child.send(&HostToUi::UpdateReady) {
+                                eprintln!(
+                                    "asusfangui: failed to send UpdateReady to UI child: {err}"
+                                );
+                            }
+                            // Give the child time to receive UpdateReady and spawn the new binary.
+                            child.wait_bounded(UPDATE_HANDOFF_TIMEOUT, false);
                         }
-                        // Give the child time to receive UpdateReady and spawn the new binary.
-                        child.wait_bounded(UPDATE_HANDOFF_TIMEOUT, false);
+                        stop_telemetry_thread(&telemetry_tx, telemetry_thread);
+                        return 0;
                     }
-                    stop_telemetry_thread(&telemetry_tx, telemetry_thread);
-                    return 0;
-                }
-                UiToHost::QuitApp => {
-                    tray.shutdown();
-                    if let Some(mut child) = ui_child.take() {
-                        child.wait_bounded(CHILD_SHUTDOWN_TIMEOUT, true);
+                    UiToHost::QuitApp => {
+                        tray.shutdown();
+                        if let Some(mut child) = ui_child.take() {
+                            child.wait_bounded(CHILD_SHUTDOWN_TIMEOUT, true);
+                        }
+                        break;
                     }
-                    break;
                 }
-            },
-            HostEvent::ChildStdoutClosed => {
+            }
+            HostEvent::ChildStdoutClosed { child_id } => {
+                if !is_active_child_event(ui_child.as_ref().map(|c| c.id), child_id) {
+                    continue;
+                }
                 if let Some(mut child) = ui_child.take() {
                     child.wait_bounded(CHILD_SHUTDOWN_TIMEOUT, false);
                     if !child.has_exited() {
@@ -741,6 +806,13 @@ mod tests {
         assert!(should_open_main_at_startup(false, false));
         assert!(should_open_main_at_startup(true, false));
         assert!(!should_open_main_at_startup(true, true));
+    }
+
+    #[test]
+    fn is_active_child_event_rejects_stale_or_missing_child_id() {
+        assert!(is_active_child_event(Some(7), 7));
+        assert!(!is_active_child_event(Some(8), 7));
+        assert!(!is_active_child_event(None, 7));
     }
 
     #[test]
