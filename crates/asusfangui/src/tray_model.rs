@@ -1,8 +1,36 @@
 //! Pure system tray view-model, tooltip/menu builders, and PNG-to-ARGB32 decoding.
 
+use std::env;
 use std::io::Cursor;
+use std::path::PathBuf;
 
+use asus_fan_core::controller::FanController;
 use asus_fan_core::event_log::LogLevel;
+use asus_fan_core::sensors::Temperatures;
+use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
+
+/// Format GPU temperatures cleanly, preserving battery-safe sleeping state copy.
+pub fn format_gpu_temp(temps: &Temperatures) -> String {
+    match (temps.dgpu_c, temps.igpu_c, temps.dgpu_state.as_str()) {
+        (Some(dgpu), Some(igpu), _) => format!("{dgpu:.1}°C (dGPU) · iGPU {igpu:.1}°C"),
+        (Some(dgpu), None, _) => format!("{dgpu:.1}°C (dGPU)"),
+        (None, Some(igpu), "suspended") => format!("Sleeping (iGPU {igpu:.1}°C)"),
+        (None, None, "suspended") => "Sleeping".to_string(),
+        (None, Some(igpu), _) => format!("{igpu:.1}°C (iGPU)"),
+        (None, None, _) => "N/A".to_string(),
+    }
+}
+
+/// Build a read-only `FanController` using `ASUS_FAN_STATE_DIR` or `DEFAULT_STATE_DIR`.
+pub fn create_controller() -> FanController {
+    let state_dir = env::var("ASUS_FAN_STATE_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR));
+    FanController::new(StateStore::new(state_dir), false)
+}
 
 const MODE_MENU_ITEMS: [(&str, &str); 7] = [
     ("factory", "Factory Default"),

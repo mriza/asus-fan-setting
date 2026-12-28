@@ -533,7 +533,7 @@ fn sha256_hex(data: &[u8]) -> String {
 
 fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) {
     let valid_url =
-        format!("{GITHUB_DOWNLOAD_PREFIX}v0.8.8/asus-fan-setting-v0.8.8-linux-x86_64.tar.gz");
+        format!("{GITHUB_DOWNLOAD_PREFIX}v0.8.10/asus-fan-setting-v0.8.10-linux-x86_64.tar.gz");
     if let Err(err) = validate_initial_download_url(&valid_url) {
         push_failure(
             failures,
@@ -588,7 +588,7 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
     // SHA-256 verification and release archive path gate
     let tarball = b"verified tarball bytes";
     let good_digest = sha256_hex(tarball);
-    let asset_name = "asus-fan-setting-v0.8.8-linux-x86_64.tar.gz";
+    let asset_name = "asus-fan-setting-v0.8.10-linux-x86_64.tar.gz";
     let checksums = format!(
         "{good_digest}  {asset_name}\n{}  asusfanctl-linux-x86_64\n",
         "0".repeat(64)

@@ -122,11 +122,11 @@ fn install_payload_and_legacy_cleanup_include_canonical_watch_service() {
 fn active_metadata_references_v088_not_legacy_installer_assets() {
     let root = repo_root();
     let readme = fs::read_to_string(root.join("README.md")).expect("read README");
-    assert!(readme.contains("v0.8.8"));
+    assert!(readme.contains("v0.8.10"));
     assert!(readme.contains("./asusfanctl-linux-x86_64 install"));
 
     let security = fs::read_to_string(root.join("SECURITY.md")).expect("read SECURITY");
-    assert!(security.contains("v0.8.8+"));
+    assert!(security.contains("v0.8.10+"));
 
     let updater =
         fs::read_to_string(root.join("crates/asus-fan-core/src/updater.rs")).expect("read updater");
@@ -147,7 +147,7 @@ fn release_and_ci_workflows_publish_and_guard_v088_assets() {
     assert!(release.contains("desktop/asusfangui.desktop.in"));
     assert!(
         !release.contains("install.sh"),
-        "v0.8.8 must not publish install.sh"
+        "v0.8.10 must not publish install.sh"
     );
 
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci workflow");

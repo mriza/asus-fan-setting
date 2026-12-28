@@ -646,13 +646,18 @@ fn run_as_target_user(
     if current_euid() == 0 {
         let uid = target_user.uid;
         let gid = target_user.gid;
-        cmd.uid(uid).gid(gid);
         cmd.env("HOME", &target_user.home);
         cmd.env("USER", &target_user.name);
         cmd.env("LOGNAME", &target_user.name);
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::setgroups(0, std::ptr::null()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setgid(gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setuid(uid) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -699,13 +704,20 @@ fn run_user_tool_best_effort(target_user: &TargetUser, name: &str, args: &[&OsSt
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if current_euid() == 0 {
-        cmd.uid(target_user.uid).gid(target_user.gid);
+        let uid = target_user.uid;
+        let gid = target_user.gid;
         cmd.env("HOME", &target_user.home);
         cmd.env("USER", &target_user.name);
         cmd.env("LOGNAME", &target_user.name);
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::setgroups(0, std::ptr::null()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setgid(gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setuid(uid) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -1497,6 +1509,18 @@ mod tests {
             None
         );
         std::env::remove_var("PATH");
+    }
+
+    #[test]
+    fn run_as_target_user_drops_to_desktop_user() {
+        if current_euid() != 0 {
+            return;
+        }
+        let username = std::env::var("SUDO_USER").unwrap_or_else(|_| "mriza".to_string());
+        let target = lookup_user_by_name(&username).expect("desktop user lookup should succeed");
+        let id = find_system_program("id").unwrap_or_else(|| PathBuf::from("/usr/bin/id"));
+        run_as_target_user(&target, &id, &[OsStr::new("-u")], StdinSource::Null)
+            .expect("root should drop privileges and execute as target user");
     }
 
     #[test]

@@ -139,11 +139,11 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
         "usr/local/share/applications/rog-fan-switcher.desktop",
         "etc/systemd/system/asus-fan-service.service",
         "etc/systemd/system/asus-fan-watcher.service",
+        "etc/systemd/system/asus-fan-ctl.service",
     ];
     let legacy_uninstall_removed = [
         "etc/sudoers.d/rog-fan-ctl",
         "etc/sudoers.d/rog-fan-switcher",
-        "etc/systemd/system/asus-fan-ctl.service",
         "etc/systemd/system/rog-fan-control.service",
         "etc/systemd/system/multi-user.target.wants/asus-fan-watch.service",
         "etc/systemd/system/multi-user.target.wants/rog-fan-control.service",

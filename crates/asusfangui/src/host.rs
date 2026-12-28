@@ -10,10 +10,8 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use asus_fan_core::controller::{FanController, StatusPayload};
+use asus_fan_core::controller::StatusPayload;
 use asus_fan_core::event_log::{LogEntry, MAX_LOG_ENTRIES};
-use asus_fan_core::sensors::Temperatures;
-use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 
 use crate::backend::{
     format_command_error, installed_icon_path, load_app_icon_bytes, run_privileged_cmd,
@@ -26,7 +24,7 @@ use crate::settings_store::{
     load_settings, resolve_settings_path, MAX_POLL_INTERVAL_SECS, MIN_POLL_INTERVAL_SECS,
 };
 use crate::tray::{probe_or_present_existing_instance, start_tray_or_present, StartupOutcome};
-use crate::tray_model::{TrayCommand, TraySnapshot};
+use crate::tray_model::{create_controller, format_gpu_temp, TrayCommand, TraySnapshot};
 
 const WATCHER_LOST_GRACE: Duration = Duration::from_secs(10);
 const CHILD_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -84,28 +82,6 @@ fn is_active_child_event(active_id: Option<u64>, event_id: u64) -> bool {
     active_id == Some(event_id)
 }
 
-/// Format GPU temperatures cleanly, preserving battery-safe sleeping state copy.
-fn format_gpu_label(temps: &Temperatures) -> String {
-    match (temps.dgpu_c, temps.igpu_c, temps.dgpu_state.as_str()) {
-        (Some(dgpu), Some(igpu), _) => format!("{dgpu:.1}°C (dGPU) · iGPU {igpu:.1}°C"),
-        (Some(dgpu), None, _) => format!("{dgpu:.1}°C (dGPU)"),
-        (None, Some(igpu), "suspended") => format!("Sleeping (iGPU {igpu:.1}°C)"),
-        (None, None, "suspended") => "Sleeping".to_string(),
-        (None, Some(igpu), _) => format!("{igpu:.1}°C (iGPU)"),
-        (None, None, _) => "N/A".to_string(),
-    }
-}
-
-fn create_controller() -> FanController {
-    let state_dir = env::var("ASUS_FAN_STATE_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR));
-    FanController::new(StateStore::new(state_dir), false)
-}
-
 fn build_snapshot(status: &StatusPayload, log_entries: &[LogEntry], busy: bool) -> TraySnapshot {
     TraySnapshot {
         initialized: status.initialized,
@@ -114,7 +90,7 @@ fn build_snapshot(status: &StatusPayload, log_entries: &[LogEntry], busy: bool) 
         system_power_mode: status.system_power_mode.clone(),
         cpu_temp_c: status.temperatures.cpu_c.map(|t| t.round() as i32),
         cpu_rpm: status.fan_rpm.get("cpu").copied().flatten(),
-        gpu_label: format_gpu_label(&status.temperatures),
+        gpu_label: format_gpu_temp(&status.temperatures),
         gpu_rpm: status.fan_rpm.get("gpu").copied().flatten(),
         alert_level: latest_alert_level(log_entries),
         busy,
@@ -818,7 +794,7 @@ mod tests {
     #[test]
     fn format_gpu_label_handles_suspended_and_active_states() {
         assert_eq!(
-            format_gpu_label(&Temperatures {
+            format_gpu_temp(&Temperatures {
                 cpu_c: Some(50.0),
                 dgpu_c: Some(61.5),
                 igpu_c: Some(45.2),
@@ -827,7 +803,7 @@ mod tests {
             "61.5°C (dGPU) · iGPU 45.2°C"
         );
         assert_eq!(
-            format_gpu_label(&Temperatures {
+            format_gpu_temp(&Temperatures {
                 cpu_c: None,
                 dgpu_c: Some(58.0),
                 igpu_c: None,
@@ -836,7 +812,7 @@ mod tests {
             "58.0°C (dGPU)"
         );
         assert_eq!(
-            format_gpu_label(&Temperatures {
+            format_gpu_temp(&Temperatures {
                 cpu_c: None,
                 dgpu_c: None,
                 igpu_c: Some(40.0),
@@ -845,7 +821,7 @@ mod tests {
             "Sleeping (iGPU 40.0°C)"
         );
         assert_eq!(
-            format_gpu_label(&Temperatures {
+            format_gpu_temp(&Temperatures {
                 cpu_c: None,
                 dgpu_c: None,
                 igpu_c: None,
@@ -854,7 +830,7 @@ mod tests {
             "Sleeping"
         );
         assert_eq!(
-            format_gpu_label(&Temperatures {
+            format_gpu_temp(&Temperatures {
                 cpu_c: None,
                 dgpu_c: None,
                 igpu_c: Some(42.0),
@@ -863,7 +839,7 @@ mod tests {
             "42.0°C (iGPU)"
         );
         assert_eq!(
-            format_gpu_label(&Temperatures {
+            format_gpu_temp(&Temperatures {
                 cpu_c: None,
                 dgpu_c: None,
                 igpu_c: None,

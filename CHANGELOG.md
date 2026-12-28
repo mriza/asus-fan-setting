@@ -5,6 +5,13 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.10] - 2026-12-28
+
+### Security & Fixed
+- Fixed privilege-dropped helper subprocesses to set supplementary groups, GID, and UID in the correct order, restoring user-space uninstall cleanup.
+- Added Rust in-process gzip/tar extraction, UTF-8 path checks, private extraction mode, noexec mount rejection, regular-file payload validation, and absolute system tool resolution.
+- Added exact release workflow guards and reconciled active docs and updater fixtures to v0.8.10.
+
 ## [0.8.8] - 2026-12-28
 
 ### Security & Fixed
