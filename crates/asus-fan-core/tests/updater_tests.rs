@@ -10,8 +10,8 @@ use asus_fan_core::updater::{
     compare_versions, download_and_extract_release_payload, extract_verified_tarball,
     parse_sha256_for_asset, run_self_update_via_installer, validate_initial_download_url,
     validate_redirect_url, verify_sha256_bytes, UpdateRelation, CHECKSUMS_ASSET_NAME,
-    GITHUB_DOWNLOAD_PREFIX, GITHUB_LATEST_API_URL, INSTALL_SCRIPT_ASSET_NAME, MAX_TARBALL_BYTES,
-    RELEASE_ASSET_SUFFIX, STANDALONE_CTL_ASSET_NAME,
+    GITHUB_DOWNLOAD_PREFIX, GITHUB_LATEST_API_URL, MAX_TARBALL_BYTES, RELEASE_ASSET_SUFFIX,
+    STANDALONE_CTL_ASSET_NAME,
 };
 use asus_fan_core::APP_VERSION;
 
@@ -30,7 +30,6 @@ fn constants_match_hardcoded_github_endpoints() {
         GITHUB_DOWNLOAD_PREFIX,
         "https://github.com/mriza/asus-fan-setting/releases/download/"
     );
-    assert_eq!(INSTALL_SCRIPT_ASSET_NAME, "install.sh");
     assert_eq!(STANDALONE_CTL_ASSET_NAME, "asusfanctl-linux-x86_64");
     assert_eq!(RELEASE_ASSET_SUFFIX, "-linux-x86_64.tar.gz");
     assert_eq!(CHECKSUMS_ASSET_NAME, "SHA256SUMS.txt");
@@ -147,24 +146,25 @@ fn sha256_verification_rejects_mismatch_and_missing_entry() {
         Err(AsusFanError::UpdateFailed(_))
     ));
 
+    let tarball_asset = "asus-fan-setting-v0.8.8-linux-x86_64.tar.gz";
     let checksums = format!(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  asus-fan-setting-v0.3.1-linux-x86_64.tar.gz\n{digest}  install.sh\n"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  {STANDALONE_CTL_ASSET_NAME}\n{digest}  {tarball_asset}\n"
     );
     assert_eq!(
-        parse_sha256_for_asset(&checksums, "install.sh").unwrap(),
+        parse_sha256_for_asset(&checksums, tarball_asset).unwrap(),
         digest
     );
 
-    let binary_mode_checksums = format!("{upper_digest} *install.sh\n");
+    let binary_mode_checksums = format!("{upper_digest} *{tarball_asset}\n");
     assert_eq!(
-        parse_sha256_for_asset(&binary_mode_checksums, "install.sh").unwrap(),
+        parse_sha256_for_asset(&binary_mode_checksums, tarball_asset).unwrap(),
         digest
     );
 
     assert!(matches!(
         parse_sha256_for_asset(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n",
-            "install.sh"
+            tarball_asset
         ),
         Err(AsusFanError::UpdateFailed(_))
     ));

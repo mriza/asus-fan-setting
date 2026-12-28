@@ -5,6 +5,14 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.8] - 2026-12-28
+
+### Security & Fixed
+- Hardened release tarball validation with Rust gzip/tar prevalidation, rejecting traversal, symlinks, hardlinks, devices, FIFOs, duplicate paths, oversized payloads, and stale extraction destinations.
+- Added regular-file and executable-mode validation for installer payload binaries and exact `0644` validation for units, templates, and icon assets.
+- Removed privileged `PATH` fallback for system and desktop tools, using only explicit standard absolute paths.
+- Added workflow and packaging guards for required tarball payload files and the exact v0.8.8 three-asset release format.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added

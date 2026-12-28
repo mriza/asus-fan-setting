@@ -18,7 +18,6 @@ pub const GITHUB_LATEST_API_URL: &str =
     "https://api.github.com/repos/mriza/asus-fan-setting/releases/latest";
 pub const GITHUB_DOWNLOAD_PREFIX: &str =
     "https://github.com/mriza/asus-fan-setting/releases/download/";
-pub const INSTALL_SCRIPT_ASSET_NAME: &str = "install.sh";
 pub const STANDALONE_CTL_ASSET_NAME: &str = "asusfanctl-linux-x86_64";
 pub const RELEASE_ASSET_SUFFIX: &str = "-linux-x86_64.tar.gz";
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
@@ -267,27 +266,6 @@ pub fn verify_sha256_bytes(data: &[u8], expected_hex: &str) -> Result<(), AsusFa
         )));
     }
     Ok(())
-}
-
-/// Verifies `script_bytes` against `install.sh` in `checksums_text` before writing `dest_dir/install.sh` with mode `0o700`.
-pub fn write_verified_install_script(
-    script_bytes: &[u8],
-    checksums_text: &str,
-    dest_dir: &Path,
-) -> Result<PathBuf, AsusFanError> {
-    let expected = parse_sha256_for_asset(checksums_text, INSTALL_SCRIPT_ASSET_NAME)?;
-    verify_sha256_bytes(script_bytes, &expected)?;
-
-    let dest_path = dest_dir.join(INSTALL_SCRIPT_ASSET_NAME);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(&dest_path)?;
-    file.write_all(script_bytes)?;
-    file.sync_all()?;
-    fs::set_permissions(&dest_path, Permissions::from_mode(0o700))?;
-    Ok(dest_path)
 }
 
 const MAX_EXTRACTED_PAYLOAD_BYTES: u64 = 128 * 1024 * 1024;
@@ -593,10 +571,7 @@ fn parse_release_payload(raw_json: &[u8]) -> Result<ReleaseInfo, AsusFanError> {
         if asset.name == expected_tarball {
             validate_initial_download_url(&asset.browser_download_url)?;
             asset_name = asset.name.clone();
-        } else if asset.name == CHECKSUMS_ASSET_NAME
-            || asset.name == STANDALONE_CTL_ASSET_NAME
-            || asset.name == INSTALL_SCRIPT_ASSET_NAME
-        {
+        } else if asset.name == CHECKSUMS_ASSET_NAME || asset.name == STANDALONE_CTL_ASSET_NAME {
             validate_initial_download_url(&asset.browser_download_url)?;
         }
     }

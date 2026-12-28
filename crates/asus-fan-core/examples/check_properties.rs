@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,8 +20,7 @@ use asus_fan_core::power_mode::{
 use asus_fan_core::state::StateStore;
 use asus_fan_core::updater::{
     parse_sha256_for_asset, validate_initial_download_url, validate_redirect_url,
-    verify_sha256_bytes, write_verified_install_script, GITHUB_DOWNLOAD_PREFIX,
-    INSTALL_SCRIPT_ASSET_NAME,
+    validate_release_archive_path, verify_sha256_bytes, GITHUB_DOWNLOAD_PREFIX,
 };
 use sha2::{Digest, Sha256};
 
@@ -534,7 +532,8 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) {
-    let valid_url = format!("{GITHUB_DOWNLOAD_PREFIX}v0.4.0/{INSTALL_SCRIPT_ASSET_NAME}");
+    let valid_url =
+        format!("{GITHUB_DOWNLOAD_PREFIX}v0.8.8/asus-fan-setting-v0.8.8-linux-x86_64.tar.gz");
     if let Err(err) = validate_initial_download_url(&valid_url) {
         push_failure(
             failures,
@@ -586,15 +585,16 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
         }
     }
 
-    // SHA-256 verification and verified install script write gate
-    let good_script = b"#!/usr/bin/env bash\necho ok\n";
-    let good_digest = sha256_hex(good_script);
+    // SHA-256 verification and release archive path gate
+    let tarball = b"verified tarball bytes";
+    let good_digest = sha256_hex(tarball);
+    let asset_name = "asus-fan-setting-v0.8.8-linux-x86_64.tar.gz";
     let checksums = format!(
-        "{good_digest}  {INSTALL_SCRIPT_ASSET_NAME}\n{}  asus-fan-setting-v0.4.0-linux-x86_64.tar.gz\n",
+        "{good_digest}  {asset_name}\n{}  asusfanctl-linux-x86_64\n",
         "0".repeat(64)
     );
 
-    if parse_sha256_for_asset(&checksums, INSTALL_SCRIPT_ASSET_NAME)
+    if parse_sha256_for_asset(&checksums, asset_name)
         .ok()
         .as_deref()
         != Some(good_digest.as_str())
@@ -602,78 +602,38 @@ fn check_updater_invariants(failures: &mut BTreeMap<&'static str, Vec<String>>) 
         push_failure(
             failures,
             "core-invariants",
-            "parse_sha256_for_asset failed to return expected digest".to_string(),
+            "parse_sha256_for_asset failed to return tarball digest".to_string(),
         );
     }
-    if verify_sha256_bytes(good_script, &good_digest).is_err() {
+    if verify_sha256_bytes(tarball, &good_digest).is_err() {
         push_failure(
             failures,
             "core-invariants",
-            "verify_sha256_bytes rejected valid bytes".to_string(),
+            "verify_sha256_bytes rejected valid tarball bytes".to_string(),
         );
     }
-    if verify_sha256_bytes(b"#!/usr/bin/env bash\necho tampered\n", &good_digest).is_ok() {
+    if verify_sha256_bytes(b"tampered tarball", &good_digest).is_ok() {
         push_failure(
             failures,
             "core-invariants",
-            "verify_sha256_bytes accepted tampered bytes".to_string(),
+            "verify_sha256_bytes accepted tampered tarball bytes".to_string(),
         );
     }
-    if parse_sha256_for_asset(
-        &format!("{}  other.tar.gz\n", "a".repeat(64)),
-        INSTALL_SCRIPT_ASSET_NAME,
-    )
-    .is_ok()
+    if validate_release_archive_path(Path::new("../evil")).is_ok()
+        || validate_release_archive_path(Path::new("/tmp/evil")).is_ok()
     {
         push_failure(
             failures,
             "core-invariants",
-            "parse_sha256_for_asset accepted missing install.sh entry".to_string(),
-        );
-    }
-
-    let tmp_good = tempfile::tempdir().expect("create tempdir");
-    match write_verified_install_script(good_script, &checksums, tmp_good.path()) {
-        Ok(path) => {
-            let mode = fs::metadata(&path)
-                .map(|m| m.permissions().mode() & 0o777)
-                .unwrap_or(0);
-            if mode != 0o700 {
-                push_failure(
-                    failures,
-                    "core-invariants",
-                    format!("verified install.sh mode is {mode:o}, expected 700"),
-                );
-            }
-        }
-        Err(err) => push_failure(
-            failures,
-            "core-invariants",
-            format!("write_verified_install_script failed for valid script: {err}"),
-        ),
-    }
-
-    let tmp_bad = tempfile::tempdir().expect("create tempdir");
-    if write_verified_install_script(b"evil", &checksums, tmp_bad.path()).is_ok() {
-        push_failure(
-            failures,
-            "core-invariants",
-            "write_verified_install_script wrote unverified script bytes".to_string(),
-        );
-    } else if tmp_bad.path().join(INSTALL_SCRIPT_ASSET_NAME).exists() {
-        push_failure(
-            failures,
-            "core-invariants",
-            "write_verified_install_script left install.sh on disk after checksum failure"
-                .to_string(),
+            "archive path validator accepted traversal or absolute path".to_string(),
         );
     }
 
     let conflicting = format!(
-        "{good_digest}  {INSTALL_SCRIPT_ASSET_NAME}\n{}  {INSTALL_SCRIPT_ASSET_NAME}\n",
+        "{good_digest}  {asset_name}\n{}  {asset_name}\n",
         "f".repeat(64)
     );
-    if parse_sha256_for_asset(&conflicting, INSTALL_SCRIPT_ASSET_NAME).is_ok() {
+    if parse_sha256_for_asset(&conflicting, asset_name).is_ok() {
         push_failure(
             failures,
             "core-invariants",

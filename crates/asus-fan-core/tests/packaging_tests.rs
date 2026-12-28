@@ -119,6 +119,22 @@ fn install_payload_and_legacy_cleanup_include_canonical_watch_service() {
 }
 
 #[test]
+fn active_metadata_references_v088_not_legacy_installer_assets() {
+    let root = repo_root();
+    let readme = fs::read_to_string(root.join("README.md")).expect("read README");
+    assert!(readme.contains("v0.8.8"));
+    assert!(readme.contains("./asusfanctl-linux-x86_64 install"));
+
+    let security = fs::read_to_string(root.join("SECURITY.md")).expect("read SECURITY");
+    assert!(security.contains("v0.8.8+"));
+
+    let updater =
+        fs::read_to_string(root.join("crates/asus-fan-core/src/updater.rs")).expect("read updater");
+    assert!(!updater.contains("write_verified_install_script"));
+    assert!(!updater.contains("pub const INSTALL_SCRIPT_ASSET_NAME"));
+}
+
+#[test]
 fn release_and_ci_workflows_publish_and_guard_v088_assets() {
     let root = repo_root();
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
