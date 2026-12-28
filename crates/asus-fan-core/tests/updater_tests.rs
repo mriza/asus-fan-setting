@@ -196,8 +196,8 @@ fn create_test_tarball(top_dir_name: &str, files: &[(&str, &[u8], u32)]) -> Vec<
 
 #[test]
 fn extract_verified_tarball_refuses_tampered_archive_and_extracts_on_match() {
-    let asset_name = "asus-fan-setting-v0.8.0-linux-x86_64.tar.gz";
-    let top_dir_name = "asus-fan-setting-v0.8.0-linux-x86_64";
+    let asset_name = "asus-fan-setting-v0.8.8-linux-x86_64.tar.gz";
+    let top_dir_name = "asus-fan-setting-v0.8.8-linux-x86_64";
     let valid_tarball = create_test_tarball(
         top_dir_name,
         &[
