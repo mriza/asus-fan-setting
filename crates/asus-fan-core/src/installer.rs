@@ -573,6 +573,16 @@ fn resolve_target_user(
     Ok(Some(user))
 }
 
+fn find_system_program(name: &str) -> Option<PathBuf> {
+    for dir in STANDARD_SYSTEM_BIN_DIRS {
+        let candidate = Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn find_program(candidates: &[&str], name: &str) -> Option<PathBuf> {
     for abs in candidates {
         let p = Path::new(abs);
@@ -593,8 +603,9 @@ fn find_program(candidates: &[&str], name: &str) -> Option<PathBuf> {
 const STANDARD_SYSTEM_BIN_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 fn run_systemctl(args: &[&str]) -> bool {
-    let program = find_program(STANDARD_SYSTEM_BIN_DIRS, "systemctl")
-        .unwrap_or_else(|| PathBuf::from("systemctl"));
+    let Some(program) = find_system_program("systemctl") else {
+        return false;
+    };
     Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -676,7 +687,7 @@ fn run_as_target_user(
 }
 
 fn run_user_tool_best_effort(target_user: &TargetUser, name: &str, args: &[&OsStr]) {
-    let Some(tool) = find_program(STANDARD_SYSTEM_BIN_DIRS, name) else {
+    let Some(tool) = find_system_program(name) else {
         return;
     };
     let mut cmd = Command::new(tool);
@@ -724,13 +735,13 @@ fn refresh_user_desktop_caches(target_user: &TargetUser, root_is_empty: bool) {
         );
     }
     if root_is_empty {
-        if find_program(STANDARD_SYSTEM_BIN_DIRS, "kbuildsycoca6").is_some() {
+        if find_system_program("kbuildsycoca6").is_some() {
             run_user_tool_best_effort(
                 target_user,
                 "kbuildsycoca6",
                 &[OsStr::new("--noincremental")],
             );
-        } else if find_program(STANDARD_SYSTEM_BIN_DIRS, "kbuildsycoca5").is_some() {
+        } else if find_system_program("kbuildsycoca5").is_some() {
             run_user_tool_best_effort(
                 target_user,
                 "kbuildsycoca5",
@@ -1397,7 +1408,7 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
     remove_dir_or_symlink(&state_dir)?;
 
     if root_is_empty {
-        if let Some(tool) = find_program(&[], "update-desktop-database") {
+        if let Some(tool) = find_system_program("update-desktop-database") {
             for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
                 let _ = Command::new(&tool)
                     .arg(dir)
@@ -1457,6 +1468,25 @@ mod tests {
             !verify_payload_dir(payload),
             "non-executable binary must be rejected"
         );
+    }
+
+    #[test]
+    fn find_system_program_never_falls_back_to_path() {
+        let resolver = |name: &str| {
+            let candidates: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+            candidates
+                .iter()
+                .map(|dir| Path::new(dir).join(name))
+                .find(|path| path.is_file())
+        };
+
+        assert_eq!(resolver("definitely-not-a-real-system-tool-xyz"), None);
+        std::env::set_var("PATH", "/tmp");
+        assert_eq!(
+            find_system_program("definitely-not-a-real-system-tool-xyz"),
+            None
+        );
+        std::env::remove_var("PATH");
     }
 
     #[test]
