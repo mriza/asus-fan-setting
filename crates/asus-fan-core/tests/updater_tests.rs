@@ -195,6 +195,39 @@ fn create_test_tarball(top_dir_name: &str, files: &[(&str, &[u8], u32)]) -> Vec<
 }
 
 #[test]
+fn validate_release_archive_rejects_traversal_and_symlinks() {
+    let staging = TempDir::new().expect("staging tempdir");
+
+    assert!(
+        asus_fan_core::updater::validate_release_archive_path(std::path::Path::new("../evil"))
+            .is_err()
+    );
+    assert!(
+        asus_fan_core::updater::validate_release_archive_path(std::path::Path::new("/tmp/evil"))
+            .is_err()
+    );
+
+    let symlink_archive = staging.path().join("symlink.tar.gz");
+    let gz = flate2::GzBuilder::new().write(
+        fs::File::create(&symlink_archive).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut builder = tar::Builder::new(gz);
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    header.set_link_name("/tmp/evil").unwrap();
+    header.set_mode(0o777);
+    header.set_cksum();
+    builder.append(&header, &mut &[][..]).unwrap();
+    builder.finish().unwrap();
+
+    let symlink = fs::read(&symlink_archive).unwrap();
+    let result = asus_fan_core::updater::validate_release_archive(&symlink);
+    assert!(result.is_err(), "symlink archive entry must be rejected");
+}
+
+#[test]
 fn extract_verified_tarball_refuses_tampered_archive_and_extracts_on_match() {
     let asset_name = "asus-fan-setting-v0.8.8-linux-x86_64.tar.gz";
     let top_dir_name = "asus-fan-setting-v0.8.8-linux-x86_64";

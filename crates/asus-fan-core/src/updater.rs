@@ -290,8 +290,106 @@ pub fn write_verified_install_script(
     Ok(dest_path)
 }
 
+const MAX_EXTRACTED_PAYLOAD_BYTES: u64 = 128 * 1024 * 1024;
+
+pub fn validate_release_archive_path(path: &Path) -> Result<(), AsusFanError> {
+    if path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Release tarball contains unsafe path: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Prevalidates a gzip/tar release archive before any filesystem extraction.
+pub fn validate_release_archive(tarball_bytes: &[u8]) -> Result<(), AsusFanError> {
+    let decoder = flate2::read::GzDecoder::new(tarball_bytes);
+    let mut archive = tar::Archive::new(decoder);
+    let mut top_dirs = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total_bytes = 0u64;
+
+    for entry in archive.entries().map_err(|err| {
+        AsusFanError::UpdateFailed(format!("Failed to read release tarball: {err}"))
+    })? {
+        let mut entry = entry.map_err(|err| {
+            AsusFanError::UpdateFailed(format!("Failed to read release tarball entry: {err}"))
+        })?;
+        let kind = entry.header().entry_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(AsusFanError::UpdateFailed(format!(
+                "Release tarball contains unsafe entry type: {:?}",
+                kind
+            )));
+        }
+
+        let path = entry.path().map_err(|err| {
+            AsusFanError::UpdateFailed(format!("Release tarball contains invalid path: {err}"))
+        })?;
+        validate_release_archive_path(&path)?;
+
+        let path_text = path.to_string_lossy();
+        if !seen.insert(path_text.to_string()) {
+            return Err(AsusFanError::UpdateFailed(format!(
+                "Release tarball contains duplicate path: {}",
+                path.display()
+            )));
+        }
+
+        let mut components = path.components();
+        let first = components.next();
+        let top = first
+            .and_then(|component| component.as_os_str().to_str())
+            .ok_or_else(|| {
+                AsusFanError::UpdateFailed(format!(
+                    "Release tarball contains non-UTF-8 top-level path: {}",
+                    path.display()
+                ))
+            })?;
+        top_dirs.insert(top.to_string());
+
+        if kind.is_file() {
+            total_bytes = total_bytes.saturating_add(entry.size());
+            if total_bytes > MAX_EXTRACTED_PAYLOAD_BYTES {
+                return Err(AsusFanError::UpdateFailed(format!(
+                    "Release payload exceeds maximum allowed size ({MAX_EXTRACTED_PAYLOAD_BYTES} bytes)"
+                )));
+            }
+            let mut consumed = 0u64;
+            let mut sink = std::io::sink();
+            std::io::copy(&mut entry, &mut sink)
+                .map(|count| consumed = count)
+                .map_err(|err| {
+                    AsusFanError::UpdateFailed(format!(
+                        "Failed to validate release tarball data: {err}"
+                    ))
+                })?;
+            let _ = consumed;
+        }
+    }
+
+    if top_dirs.len() != 1 {
+        return Err(AsusFanError::UpdateFailed(format!(
+            "Expected exactly 1 top-level directory, found {}",
+            top_dirs.len()
+        )));
+    }
+
+    Ok(())
+}
+
 /// Verifies `tarball_bytes` against `expected_asset_name` in `checksums_text`,
-/// extracts it with `tar -xzf` into `dest_dir`, and returns the single top-level directory.
+/// prevalidates it, extracts it into `dest_dir`, and returns the single top-level directory.
 pub fn extract_verified_tarball(
     tarball_bytes: &[u8],
     expected_asset_name: &str,
@@ -300,6 +398,7 @@ pub fn extract_verified_tarball(
 ) -> Result<PathBuf, AsusFanError> {
     let expected_sha = parse_sha256_for_asset(checksums_text, expected_asset_name)?;
     verify_sha256_bytes(tarball_bytes, &expected_sha)?;
+    validate_release_archive(tarball_bytes)?;
 
     let archive_tmp = tempfile::Builder::new()
         .prefix("asus-fan-archive-")
@@ -316,6 +415,11 @@ pub fn extract_verified_tarball(
     drop(archive_file);
 
     fs::create_dir_all(dest_dir)?;
+    if fs::read_dir(dest_dir)?.next().is_some() {
+        return Err(AsusFanError::UpdateFailed(
+            "Release extraction destination must be empty".to_string(),
+        ));
+    }
     let output = Command::new("tar")
         .arg("-xzf")
         .arg(&archive_path)
@@ -586,8 +690,7 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckResult, 
 }
 
 fn is_regular_extracted_file(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.file_type().is_file())
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
 }
 
 fn validate_sudo_user(sudo_user: &str) -> Result<(), AsusFanError> {
