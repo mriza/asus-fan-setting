@@ -1,3 +1,4 @@
+pub mod battery;
 mod command;
 pub mod controller;
 pub mod curves;

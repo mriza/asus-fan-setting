@@ -1,11 +1,12 @@
 //! Controller orchestrating setup, mode switching, sync, status, and reset.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::battery::{apply_charge_limit, read_charge_status, BatteryChargeStatus};
 use crate::curves::{
     generate_custom_profiles, pwm_to_pct, validate_curve, validate_curve_above_factory,
     ChannelCurves, ProfileCurves, ALL_CUSTOM_PROFILE_NAMES, EDITABLE_PROFILE_NAMES,
@@ -87,6 +88,7 @@ pub struct FanController {
     temp_reader: TempReader,
     event_log: EventLog,
     log_source: String,
+    power_supply_root: PathBuf,
     dry_run: bool,
 }
 
@@ -142,12 +144,18 @@ impl FanController {
             temp_reader: Arc::new(default_temp_reader),
             event_log,
             log_source: "cli".to_string(),
+            power_supply_root: PathBuf::from("/sys/class/power_supply"),
             dry_run,
         }
     }
 
     pub fn with_log_source(mut self, source: impl Into<String>) -> Self {
         self.log_source = source.into();
+        self
+    }
+
+    pub fn with_power_supply_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.power_supply_root = root.into();
         self
     }
 
@@ -479,6 +487,63 @@ impl FanController {
         ))
     }
 
+    /// Read live battery threshold support and the saved user-selected limit.
+    pub fn battery_charge_status(&self) -> Result<BatteryChargeStatus, AsusFanError> {
+        let mut status = read_charge_status(&self.power_supply_root)?;
+        status.saved_threshold = self.state_store.load_battery_charge_limit()?;
+        Ok(status)
+    }
+
+    /// Apply and persist a battery charge threshold after sysfs verifies the write.
+    pub fn set_battery_charge_limit(
+        &self,
+        threshold: u8,
+    ) -> Result<BatteryChargeStatus, AsusFanError> {
+        if self.dry_run {
+            return Err(AsusFanError::StateError(
+                "Battery charge limits cannot be changed in dry-run mode".into(),
+            ));
+        }
+
+        let _guard = self.state_store.locked()?;
+        let mut status = apply_charge_limit(&self.power_supply_root, threshold)?;
+        self.state_store.save_battery_charge_limit(threshold)?;
+        status.saved_threshold = Some(threshold);
+        Ok(status)
+    }
+
+    fn restore_saved_battery_charge_limit(&self) {
+        if self.dry_run || !matches!(self.log_source.as_str(), "boot" | "wake") {
+            return;
+        }
+
+        let threshold = match self.state_store.load_battery_charge_limit() {
+            Ok(Some(threshold)) => threshold,
+            Ok(None) => return,
+            Err(err) => {
+                self.log_event(
+                    LogLevel::Warn,
+                    "battery-charge-limit",
+                    format!("Could not load saved battery charge limit: {err}"),
+                );
+                return;
+            }
+        };
+
+        match apply_charge_limit(&self.power_supply_root, threshold) {
+            Ok(_) => self.log_event(
+                LogLevel::Info,
+                "battery-charge-limit",
+                format!("Restored battery charge limit to {threshold}%"),
+            ),
+            Err(err) => self.log_event(
+                LogLevel::Warn,
+                "battery-charge-limit",
+                format!("Could not restore battery charge limit: {err}"),
+            ),
+        }
+    }
+
     /// Re-detect hwmon and reapply the profile resolved from saved config and power mode.
     pub fn sync(&self) -> Result<ActionPayload, AsusFanError> {
         self.sync_with_error_logging(true)
@@ -509,6 +574,7 @@ impl FanController {
 
     fn sync_inner(&self) -> Result<ActionPayload, AsusFanError> {
         let _guard = self.state_store.locked()?;
+        self.restore_saved_battery_charge_limit();
         if !self.state_store.is_initialized() {
             return Ok(ActionPayload {
                 ok: true,

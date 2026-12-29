@@ -10,6 +10,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use asus_fan_core::battery::{
+    BatteryChargeStatus, MAX_BATTERY_CHARGE_LIMIT, MIN_BATTERY_CHARGE_LIMIT,
+};
 use asus_fan_core::controller::FanController;
 use asus_fan_core::curves::EDITABLE_PROFILE_NAMES;
 use asus_fan_core::error::AsusFanError;
@@ -30,6 +33,7 @@ use serde::Serialize;
 
 /// Maximum stdin payload size accepted by `asusfanctl save-profile` (64 KiB).
 pub const MAX_PROFILE_STDIN_BYTES: usize = 65_536;
+const MAX_BATTERY_LIMIT_STDIN_BYTES: usize = 16;
 
 const VALID_SYNC_SOURCES: &[&str] = &["cli", "boot", "wake", "watch"];
 
@@ -168,6 +172,10 @@ enum Commands {
         #[arg(long)]
         with_curves: bool,
     },
+    /// Print battery charge-limit support and the current/saved threshold as JSON.
+    BatteryLimitStatus,
+    /// Apply and persist a battery charge threshold read from stdin.
+    SetBatteryLimit,
     /// Capture factory curves and generate Quiet/Balanced/Performance profiles.
     Setup,
     /// Save user mode and apply the resolved curve to hwmon.
@@ -253,6 +261,25 @@ struct WatchStopPayload<'a> {
 struct LogsPayload {
     ok: bool,
     entries: Vec<LogEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct BatteryLimitPayload {
+    ok: bool,
+    supported_batteries: usize,
+    current_threshold: Option<u8>,
+    saved_threshold: Option<u8>,
+}
+
+impl From<BatteryChargeStatus> for BatteryLimitPayload {
+    fn from(status: BatteryChargeStatus) -> Self {
+        Self {
+            ok: true,
+            supported_batteries: status.supported_batteries,
+            current_threshold: status.current_threshold,
+            saved_threshold: status.saved_threshold,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -382,6 +409,41 @@ fn resolve_state_dir(cli_state_dir: Option<PathBuf>) -> PathBuf {
     })
 }
 
+fn read_battery_limit_stdin<R: Read>(reader: &mut R) -> Result<u8, CliError> {
+    let mut bytes = Vec::with_capacity(MAX_BATTERY_LIMIT_STDIN_BYTES);
+    reader
+        .take((MAX_BATTERY_LIMIT_STDIN_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BATTERY_LIMIT_STDIN_BYTES {
+        return Err(CliError::InvalidArguments(
+            "Battery charge limit input is too large".into(),
+        ));
+    }
+
+    let value = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let value = value.strip_suffix(b"\r").unwrap_or(value);
+    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+        return Err(CliError::InvalidArguments(
+            "Expected one decimal battery charge limit from 40 through 100".into(),
+        ));
+    }
+
+    let threshold = std::str::from_utf8(value)
+        .map_err(|_| CliError::InvalidArguments("Battery charge limit must be ASCII".into()))?
+        .parse::<u8>()
+        .map_err(|_| {
+            CliError::InvalidArguments(
+                "Expected one decimal battery charge limit from 40 through 100".into(),
+            )
+        })?;
+    if !(MIN_BATTERY_CHARGE_LIMIT..=MAX_BATTERY_CHARGE_LIMIT).contains(&threshold) {
+        return Err(CliError::InvalidArguments(format!(
+            "Battery charge limit must be between {MIN_BATTERY_CHARGE_LIMIT}% and {MAX_BATTERY_CHARGE_LIMIT}%"
+        )));
+    }
+    Ok(threshold)
+}
+
 fn read_profile_from_stdin() -> Result<BTreeMap<String, Vec<(i32, i32)>>, CliError> {
     let mut buf = Vec::new();
     io::stdin()
@@ -429,10 +491,11 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
                 | Commands::Uninstall
                 | Commands::InternalWriteUserFile { .. }
                 | Commands::InternalRemoveUserArtifacts { .. }
+                | Commands::SetBatteryLimit
         )
     {
         return Err(CliError::InvalidArguments(
-            "--dry-run is not supported for install/uninstall commands".to_string(),
+            "--dry-run is not supported for install/uninstall/battery-limit commands".to_string(),
         ));
     }
     let state_dir = resolve_state_dir(cli.state_dir);
@@ -442,6 +505,17 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
         Commands::Status { with_curves } => {
             let status = controller.status(with_curves);
             print_json(&status)?;
+            Ok(())
+        }
+        Commands::BatteryLimitStatus => {
+            let status = controller.battery_charge_status()?;
+            print_json(&BatteryLimitPayload::from(status))?;
+            Ok(())
+        }
+        Commands::SetBatteryLimit => {
+            let threshold = read_battery_limit_stdin(&mut io::stdin().lock())?;
+            let status = controller.set_battery_charge_limit(threshold)?;
+            print_json(&BatteryLimitPayload::from(status))?;
             Ok(())
         }
         Commands::Setup => {
@@ -737,5 +811,47 @@ mod tests {
             assert!(out.is_empty());
         }
         assert!(!tmp.path().join("events.log").exists());
+    }
+
+    #[test]
+    fn battery_limit_stdin_parses_only_bounded_percentages() {
+        assert!(matches!(
+            read_battery_limit_stdin(&mut io::Cursor::new(b"40\n")),
+            Ok(40)
+        ));
+        assert!(matches!(
+            read_battery_limit_stdin(&mut io::Cursor::new(b"100\n")),
+            Ok(100)
+        ));
+        for raw in [b"39\n".as_slice(), b"101\n", b"eighty\n", b"80 90\n"] {
+            assert!(read_battery_limit_stdin(&mut io::Cursor::new(raw)).is_err());
+        }
+        let oversized = vec![b'8'; MAX_BATTERY_LIMIT_STDIN_BYTES + 1];
+        assert!(read_battery_limit_stdin(&mut io::Cursor::new(oversized)).is_err());
+    }
+
+    #[test]
+    fn battery_limit_commands_have_fixed_argument_shapes() {
+        let status = Cli::try_parse_from(["asusfanctl", "battery-limit-status"]).unwrap();
+        assert!(matches!(status.command, Commands::BatteryLimitStatus));
+
+        let set = Cli::try_parse_from(["asusfanctl", "set-battery-limit"]).unwrap();
+        assert!(matches!(set.command, Commands::SetBatteryLimit));
+        assert!(Cli::try_parse_from(["asusfanctl", "set-battery-limit", "80"]).is_err());
+    }
+
+    #[test]
+    fn battery_limit_payload_serializes_status_and_saved_values() {
+        let payload = BatteryLimitPayload {
+            ok: true,
+            supported_batteries: 1,
+            current_threshold: Some(80),
+            saved_threshold: Some(80),
+        };
+        let json = serde_json::to_value(payload).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["supported_batteries"], 1);
+        assert_eq!(json["current_threshold"], 80);
+        assert_eq!(json["saved_threshold"], 80);
     }
 }

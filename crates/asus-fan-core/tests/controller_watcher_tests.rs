@@ -1245,3 +1245,109 @@ fn watcher_reconnect_backoff_caps_and_interrupts_on_stop() {
         stop_started.elapsed()
     );
 }
+
+#[test]
+fn battery_charge_status_and_apply_persist_only_verified_thresholds() {
+    let tmp = TempDir::new().unwrap();
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_root = tmp.path().join("power_supply");
+    let threshold = power_root.join("BATX/charge_control_end_threshold");
+    fs::create_dir_all(threshold.parent().unwrap()).unwrap();
+    fs::write(&threshold, "100\n").unwrap();
+
+    let controller =
+        FanController::new(state_store.clone(), false).with_power_supply_root(power_root.clone());
+    let initial = controller.battery_charge_status().unwrap();
+    assert_eq!(initial.supported_batteries, 1);
+    assert_eq!(initial.current_threshold, Some(100));
+    assert_eq!(initial.saved_threshold, None);
+
+    let applied = controller.set_battery_charge_limit(80).unwrap();
+    assert_eq!(applied.current_threshold, Some(80));
+    assert_eq!(applied.saved_threshold, Some(80));
+    assert_eq!(state_store.load_battery_charge_limit().unwrap(), Some(80));
+
+    let failing = power_root.join("BATY/charge_control_end_threshold");
+    fs::create_dir_all(failing.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/proc/version", &failing).unwrap();
+    assert!(controller.set_battery_charge_limit(60).is_err());
+    assert_eq!(state_store.load_battery_charge_limit().unwrap(), Some(80));
+}
+
+#[test]
+fn boot_and_wake_sync_restore_saved_battery_limit_without_fan_setup() {
+    let tmp = TempDir::new().unwrap();
+    let state_store = StateStore::new(tmp.path().join("state"));
+    state_store.save_battery_charge_limit(80).unwrap();
+    let power_root = tmp.path().join("power_supply");
+    let threshold = power_root.join("BAT0/charge_control_end_threshold");
+    fs::create_dir_all(threshold.parent().unwrap()).unwrap();
+    fs::write(&threshold, "100\n").unwrap();
+
+    let controller = FanController::new(state_store, false).with_power_supply_root(power_root);
+    let boot = controller.clone().with_log_source("boot").sync().unwrap();
+    assert_eq!(boot.status.as_deref(), Some("skipped_uninitialized"));
+    assert_eq!(fs::read_to_string(&threshold).unwrap(), "80\n");
+
+    fs::write(&threshold, "100\n").unwrap();
+    let wake = controller.with_log_source("wake").sync().unwrap();
+    assert_eq!(wake.status.as_deref(), Some("skipped_uninitialized"));
+    assert_eq!(fs::read_to_string(&threshold).unwrap(), "80\n");
+}
+
+#[test]
+fn boot_sync_remains_successful_when_saved_battery_limit_is_unsupported_or_corrupt() {
+    let tmp = TempDir::new().unwrap();
+    let state_store = StateStore::new(tmp.path().join("state"));
+    state_store.save_battery_charge_limit(80).unwrap();
+    let controller = FanController::new(state_store.clone(), false)
+        .with_power_supply_root(tmp.path().join("empty-power-supply"));
+
+    assert_eq!(
+        controller
+            .clone()
+            .with_log_source("boot")
+            .sync()
+            .unwrap()
+            .status
+            .as_deref(),
+        Some("skipped_uninitialized")
+    );
+
+    fs::write(state_store.battery_charge_limit_file(), "101\n").unwrap();
+    assert_eq!(
+        controller
+            .with_log_source("wake")
+            .sync()
+            .unwrap()
+            .status
+            .as_deref(),
+        Some("skipped_uninitialized")
+    );
+}
+
+#[test]
+fn battery_limit_apply_is_serialized_with_boot_and_wake_sync() {
+    let tmp = TempDir::new().unwrap();
+    let state_store = StateStore::new(tmp.path().join("state"));
+    let power_root = tmp.path().join("power_supply");
+    let threshold = power_root.join("BAT0/charge_control_end_threshold");
+    fs::create_dir_all(threshold.parent().unwrap()).unwrap();
+    fs::write(&threshold, "100\n").unwrap();
+
+    let controller =
+        FanController::new(state_store.clone(), false).with_power_supply_root(power_root.clone());
+    let guard = state_store.locked().expect("hold state lock");
+    let worker_controller = controller.clone();
+    let handle = thread::spawn(move || worker_controller.set_battery_charge_limit(80));
+
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(fs::read_to_string(&threshold).unwrap(), "100\n");
+    assert_eq!(state_store.load_battery_charge_limit().unwrap(), None);
+
+    drop(guard);
+    let applied = handle.join().unwrap().expect("apply after lock release");
+    assert_eq!(applied.current_threshold, Some(80));
+    assert_eq!(fs::read_to_string(&threshold).unwrap(), "80\n");
+    assert_eq!(state_store.load_battery_charge_limit().unwrap(), Some(80));
+}

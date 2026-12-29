@@ -9,6 +9,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::battery::{MAX_BATTERY_CHARGE_LIMIT, MIN_BATTERY_CHARGE_LIMIT};
 use crate::curves::{
     validate_curve, ProfileCurves, ALL_CUSTOM_PROFILE_NAMES, BUILTIN_CUSTOM_PROFILES,
     EDITABLE_PROFILE_NAMES,
@@ -152,6 +153,45 @@ impl StateStore {
 
     pub fn config_file(&self) -> PathBuf {
         self.state_dir.join("config.json")
+    }
+
+    pub fn battery_charge_limit_file(&self) -> PathBuf {
+        self.state_dir.join("battery_charge_limit")
+    }
+
+    pub fn load_battery_charge_limit(&self) -> Result<Option<u8>, AsusFanError> {
+        let path = self.battery_charge_limit_file();
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let threshold = raw.trim().parse::<u8>().map_err(|err| {
+            AsusFanError::StateError(format!(
+                "Invalid battery charge limit in {}: {err}",
+                path.display()
+            ))
+        })?;
+        if !(MIN_BATTERY_CHARGE_LIMIT..=MAX_BATTERY_CHARGE_LIMIT).contains(&threshold) {
+            return Err(AsusFanError::StateError(format!(
+                "Battery charge limit in {} must be between {MIN_BATTERY_CHARGE_LIMIT}% and {MAX_BATTERY_CHARGE_LIMIT}%",
+                path.display()
+            )));
+        }
+        Ok(Some(threshold))
+    }
+
+    pub fn save_battery_charge_limit(&self, threshold: u8) -> Result<(), AsusFanError> {
+        if !(MIN_BATTERY_CHARGE_LIMIT..=MAX_BATTERY_CHARGE_LIMIT).contains(&threshold) {
+            return Err(AsusFanError::StateError(format!(
+                "Battery charge limit must be between {MIN_BATTERY_CHARGE_LIMIT}% and {MAX_BATTERY_CHARGE_LIMIT}%"
+            )));
+        }
+        atomic_write_0644(
+            &self.battery_charge_limit_file(),
+            format!("{threshold}\n").as_bytes(),
+        )?;
+        Ok(())
     }
 
     pub fn lock_file(&self) -> PathBuf {

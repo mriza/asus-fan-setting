@@ -17,8 +17,8 @@ use crate::controller::FanController;
 use crate::error::AsusFanError;
 use crate::state::StateStore;
 
-/// Exact 17-entry wildcard-free sudoers allowlist suffix (preceded by `<user> `).
-pub const SUDOERS_RULE_PREFIX: &str = "ALL=(root) NOPASSWD: /usr/local/bin/asusfanctl status, /usr/local/bin/asusfanctl status --with-curves, /usr/local/bin/asusfanctl setup, /usr/local/bin/asusfanctl set-mode factory, /usr/local/bin/asusfanctl set-mode auto, /usr/local/bin/asusfanctl set-mode quiet, /usr/local/bin/asusfanctl set-mode balanced, /usr/local/bin/asusfanctl set-mode performance, /usr/local/bin/asusfanctl set-mode user1, /usr/local/bin/asusfanctl set-mode user2, /usr/local/bin/asusfanctl save-profile user1, /usr/local/bin/asusfanctl save-profile user2, /usr/local/bin/asusfanctl clear-logs, /usr/local/bin/asusfanctl sync, /usr/local/bin/asusfanctl reset, /usr/local/bin/asusfanctl check-update, /usr/local/bin/asusfanctl self-update";
+/// Exact 19-entry wildcard-free sudoers allowlist suffix (preceded by `<user> `).
+pub const SUDOERS_RULE_PREFIX: &str = "ALL=(root) NOPASSWD: /usr/local/bin/asusfanctl status, /usr/local/bin/asusfanctl status --with-curves, /usr/local/bin/asusfanctl battery-limit-status, /usr/local/bin/asusfanctl set-battery-limit, /usr/local/bin/asusfanctl setup, /usr/local/bin/asusfanctl set-mode factory, /usr/local/bin/asusfanctl set-mode auto, /usr/local/bin/asusfanctl set-mode quiet, /usr/local/bin/asusfanctl set-mode balanced, /usr/local/bin/asusfanctl set-mode performance, /usr/local/bin/asusfanctl set-mode user1, /usr/local/bin/asusfanctl set-mode user2, /usr/local/bin/asusfanctl save-profile user1, /usr/local/bin/asusfanctl save-profile user2, /usr/local/bin/asusfanctl clear-logs, /usr/local/bin/asusfanctl sync, /usr/local/bin/asusfanctl reset, /usr/local/bin/asusfanctl check-update, /usr/local/bin/asusfanctl self-update";
 
 /// Required files inside a release payload directory.
 pub const REQUIRED_PAYLOAD_FILES: &[&str] = &[
@@ -208,7 +208,7 @@ pub fn validate_target_username(raw: &str) -> Result<(), AsusFanError> {
     Ok(())
 }
 
-/// Renders the fixed 17-entry wildcard-free sudoers rule for `target_user`.
+/// Renders the fixed 19-entry wildcard-free sudoers rule for `target_user`.
 pub fn render_sudoers_rule(target_user: &str) -> Result<String, AsusFanError> {
     validate_target_username(target_user)?;
     Ok(format!("{target_user} {SUDOERS_RULE_PREFIX}\n"))
@@ -1556,7 +1556,7 @@ mod tests {
     }
 
     #[test]
-    fn render_sudoers_rule_contains_exact_17_fixed_entries_and_no_wildcards() {
+    fn render_sudoers_rule_contains_exact_19_fixed_entries_and_no_wildcards() {
         let rule = render_sudoers_rule("alice").expect("valid username should render rule");
         assert!(rule.starts_with("alice ALL=(root) NOPASSWD: "));
         assert!(rule.ends_with('\n'));
@@ -1573,12 +1573,14 @@ mod tests {
             .strip_prefix("alice ALL=(root) NOPASSWD: ")
             .expect("prefix mismatch");
         let entries: Vec<&str> = cmd_list.split(", ").collect();
-        assert_eq!(entries.len(), 17, "expected exact 17 sudoers entries");
+        assert_eq!(entries.len(), 19, "expected exact 19 sudoers entries");
         assert_eq!(
             entries,
             vec![
                 "/usr/local/bin/asusfanctl status",
                 "/usr/local/bin/asusfanctl status --with-curves",
+                "/usr/local/bin/asusfanctl battery-limit-status",
+                "/usr/local/bin/asusfanctl set-battery-limit",
                 "/usr/local/bin/asusfanctl setup",
                 "/usr/local/bin/asusfanctl set-mode factory",
                 "/usr/local/bin/asusfanctl set-mode auto",

@@ -856,3 +856,45 @@ fn cli_rejects_dry_run_on_installer_and_internal_mutating_subcommands() {
     assert_eq!(fs::read_to_string(&legacy_file).unwrap(), "keep");
     assert_eq!(fs::read_to_string(&user_bin).unwrap(), "keep-gui");
 }
+
+#[test]
+fn cli_dry_run_rejects_battery_limit_before_reading_or_applying_stdin() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+    let out = run_ctl_with_stdin(
+        &sysfs,
+        &["--dry-run", "--state-dir", &state_arg, "set-battery-limit"],
+        b"101\n",
+    );
+
+    assert_eq!(out.status.code(), Some(2));
+    let err_json: Value = serde_json::from_slice(&out.stderr).expect("stderr must be JSON");
+    assert_eq!(err_json["error"], Value::String("InvalidArguments".into()));
+    assert!(err_json["message"].as_str().unwrap().contains("--dry-run"));
+    assert!(!sysfs.state_dir.join("battery_charge_limit").exists());
+}
+
+#[test]
+fn cli_battery_limit_status_and_invalid_stdin_contract() {
+    let sysfs = FakeSysfs::new("balanced");
+    let state_arg = sysfs.state_dir.to_string_lossy().to_string();
+
+    let status = run_ctl(&sysfs, &["--state-dir", &state_arg, "battery-limit-status"]);
+    let status_json = parse_json_stdout(&status);
+    assert_eq!(status_json["ok"], Value::Bool(true));
+    assert!(status_json["supported_batteries"].as_u64().is_some());
+    assert!(!sysfs.state_dir.join("battery_charge_limit").exists());
+
+    for input in [b"39\n".as_slice(), b"101\n", b"eighty\n"] {
+        let out = run_ctl_with_stdin(
+            &sysfs,
+            &["--state-dir", &state_arg, "set-battery-limit"],
+            input,
+        );
+        assert_eq!(out.status.code(), Some(2));
+        let err_json: Value = serde_json::from_slice(&out.stderr).expect("stderr must be JSON");
+        assert_eq!(err_json["ok"], Value::Bool(false));
+        assert_eq!(err_json["error"], Value::String("InvalidArguments".into()));
+        assert!(!sysfs.state_dir.join("battery_charge_limit").exists());
+    }
+}

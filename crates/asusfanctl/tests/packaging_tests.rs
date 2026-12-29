@@ -251,7 +251,7 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
         .split_once("NOPASSWD: ")
         .expect("NOPASSWD prefix")
         .1;
-    assert_eq!(cmd_part.split(", ").count(), 17);
+    assert_eq!(cmd_part.split(", ").count(), 19);
     assert!(!sudoers.contains('*'));
     assert!(!sudoers.contains("--state-dir"));
 

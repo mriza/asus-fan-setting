@@ -1,5 +1,6 @@
 //! Single-instance Settings window (`General` preferences and `Fan Curves` canvas editor).
 
+mod battery_limit;
 mod curve_canvas_view;
 mod curves_tab;
 mod general_tab;
@@ -20,6 +21,7 @@ use crate::curve_editor::{factory_curves_fingerprint, CurveEditorDraft};
 use crate::theme::{resolve_theme, ThemePalette};
 use crate::views::CloseWindow;
 use crate::widgets::{button_primary, button_secondary};
+use battery_limit::{BatteryLimitUiState, SliderTrackRect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsTab {
@@ -64,6 +66,12 @@ pub struct SettingsView {
     pub(super) selected_point_idx: usize,
     pub(super) dragging_point: Option<usize>,
     pub(super) last_plot_rect: Rc<Cell<Option<PlotRect>>>,
+    battery_limit_state: BatteryLimitUiState,
+    pub(super) battery_limit_selected: u8,
+    pub(super) battery_limit_applying: bool,
+    pub(super) battery_limit_dragging: bool,
+    pub(super) battery_limit_feedback: Option<(bool, String)>,
+    battery_limit_track_rect: Rc<Cell<Option<SliderTrackRect>>>,
     pub(super) watch_service_state: Option<ServiceState>,
     pub(super) last_curves_revision: u64,
     pub(super) last_initialized: bool,
@@ -149,7 +157,7 @@ impl SettingsView {
         let last_initialized = initial_status.initialized;
         let last_factory_fingerprint = factory_curves_fingerprint(&initial_status);
 
-        Self {
+        let mut view = Self {
             app,
             focus_handle,
             active_tab: SettingsTab::General,
@@ -161,6 +169,12 @@ impl SettingsView {
             selected_point_idx: 0,
             dragging_point: None,
             last_plot_rect: Rc::new(Cell::new(None)),
+            battery_limit_state: BatteryLimitUiState::Loading,
+            battery_limit_selected: 100,
+            battery_limit_applying: false,
+            battery_limit_dragging: false,
+            battery_limit_feedback: None,
+            battery_limit_track_rect: Rc::new(Cell::new(None)),
             watch_service_state: None,
             last_curves_revision,
             last_initialized,
@@ -168,7 +182,9 @@ impl SettingsView {
             draft: None,
             curve_save_status: None,
             saving: false,
-        }
+        };
+        view.load_battery_limit_status(cx);
+        view
     }
 
     pub(super) fn clamp_selected_point(&mut self) {
@@ -351,6 +367,7 @@ impl Render for SettingsView {
             }))
             .on_mouse_move(cx.listener(|this, event, _, cx| {
                 this.handle_canvas_mouse_move(event, cx);
+                this.handle_battery_slider_mouse_move(event, cx);
             }))
             .flex()
             .flex_col()

@@ -5,6 +5,12 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Added a 40–100% Battery Charge Limit slider to Settings → General with an explicit Apply button. It uses the kernel `charge_control_end_threshold` interface when available, saves the threshold in root-owned state, and reapplies it on boot and wake; 100% disables the limit.
+- Added fixed, wildcard-free `asusfanctl` sudoers entries for battery-limit status and setting.
+
 ## [0.8.10] - 2026-12-28
 
 ### Security & Fixed

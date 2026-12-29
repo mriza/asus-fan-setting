@@ -506,6 +506,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_3()
+            .child(self.render_battery_charge_limit_card(palette, cx))
             .child(
                 div()
                     .flex()
