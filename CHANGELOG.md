@@ -5,11 +5,15 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-29
 
 ### Added
-- Added a 40–100% Battery Charge Limit slider to Settings → General with an explicit Apply button. It uses the kernel `charge_control_end_threshold` interface when available, saves the threshold in root-owned state, and reapplies it on boot and wake; 100% disables the limit.
-- Added fixed, wildcard-free `asusfanctl` sudoers entries for battery-limit status and setting.
+- **Battery Charge Limit (`Settings → General`):**
+  - Added a 40–100% slider with an adjacent explicit **Apply** button and visible applying/success/error feedback. It discovers Linux battery devices exposing `charge_control_end_threshold`, verifies the written value, and supports 100% as the disabled/default limit.
+  - Added `asusfanctl battery-limit-status` and `asusfanctl set-battery-limit` (bounded decimal percentage via stdin only) returning `ok`, `supported_batteries`, `current_threshold`, and `saved_threshold` JSON.
+  - Persists the validated threshold in `/var/lib/asus-fan-ctl/battery_charge_limit` and reapplies it on boot and wake via the existing sync services without failing fan synchronization on unsupported or corrupt state.
+  - Extended the exact wildcard-free `/etc/sudoers.d/asusfanctl` allowlist from 17 to 19 fixed entries and updated README, SECURITY.md, and CONTRIBUTING.md accordingly.
+  - Added an optional copy-paste one-shot download/verify/install shell snippet in `README.md` while keeping zero `.sh`/`.py` files in the repository and release tarballs.
 
 ## [0.8.10] - 2026-12-28
 

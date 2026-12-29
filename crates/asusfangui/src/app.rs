@@ -1416,26 +1416,26 @@ mod tests {
         assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: true,
             status: "up_to_date".to_string(),
-            updated_from: "0.8.10".to_string(),
-            updated_to: "0.8.10".to_string(),
+            updated_from: "0.9.0".to_string(),
+            updated_to: "0.9.0".to_string(),
         })));
         assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: true,
             status: "ahead".to_string(),
-            updated_from: "0.9.0".to_string(),
-            updated_to: "0.8.10".to_string(),
+            updated_from: "0.10.0".to_string(),
+            updated_to: "0.9.0".to_string(),
         })));
         assert!(!should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: false,
             status: "updated".to_string(),
-            updated_from: "0.7.0".to_string(),
-            updated_to: "0.8.10".to_string(),
+            updated_from: "0.8.10".to_string(),
+            updated_to: "0.9.0".to_string(),
         })));
         assert!(should_send_prepare_for_update(&Ok(SelfUpdateResult {
             ok: true,
             status: "updated".to_string(),
-            updated_from: "0.7.0".to_string(),
-            updated_to: "0.8.10".to_string(),
+            updated_from: "0.8.10".to_string(),
+            updated_to: "0.9.0".to_string(),
         })));
     }
 

@@ -146,7 +146,7 @@ fn sha256_verification_rejects_mismatch_and_missing_entry() {
         Err(AsusFanError::UpdateFailed(_))
     ));
 
-    let tarball_asset = "asus-fan-setting-v0.8.10-linux-x86_64.tar.gz";
+    let tarball_asset = "asus-fan-setting-v0.9.0-linux-x86_64.tar.gz";
     let checksums = format!(
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  {STANDALONE_CTL_ASSET_NAME}\n{digest}  {tarball_asset}\n"
     );
@@ -229,8 +229,8 @@ fn validate_release_archive_rejects_traversal_and_symlinks() {
 
 #[test]
 fn extract_verified_tarball_refuses_tampered_archive_and_extracts_on_match() {
-    let asset_name = "asus-fan-setting-v0.8.10-linux-x86_64.tar.gz";
-    let top_dir_name = "asus-fan-setting-v0.8.10-linux-x86_64";
+    let asset_name = "asus-fan-setting-v0.9.0-linux-x86_64.tar.gz";
+    let top_dir_name = "asus-fan-setting-v0.9.0-linux-x86_64";
     let valid_tarball = create_test_tarball(
         top_dir_name,
         &[

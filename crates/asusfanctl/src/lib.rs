@@ -219,7 +219,7 @@ enum Commands {
     SelfUpdate,
     /// Install system and desktop components from a local payload or GitHub Release.
     Install {
-        /// Specific release tag to download (for example: v0.8.10).
+        /// Specific release tag to download (for example: v0.9.0).
         #[arg(long)]
         version: Option<String>,
         /// Use an already-extracted local release payload directory.

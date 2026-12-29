@@ -93,13 +93,33 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 chmod +x asusfanctl-linux-x86_64
 ./asusfanctl-linux-x86_64 install
 
-# To install a specific release tag (e.g., v0.8.10):
-./asusfanctl-linux-x86_64 install --version v0.8.10
+# To install a specific release tag (e.g., v0.9.0):
+./asusfanctl-linux-x86_64 install --version v0.9.0
 
 # Option B: Build and install from a local git checkout
 cargo build --release --workspace
 ./target/release/asusfanctl install
 ```
+
+#### One-shot download & install (`v0.9.0`)
+
+Copy-paste this shell snippet to download the standalone `asusfanctl`, verify its SHA-256 digest, and run `asusfanctl install --version v0.9.0` in one step (requires `curl` and `sha256sum`; `/tmp` must not be `noexec`):
+
+```sh
+set -eu
+TAG=v0.9.0
+BASE="https://github.com/mriza/asus-fan-setting/releases/download/${TAG}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+cd "$TMP"
+curl -fL -o SHA256SUMS.txt "${BASE}/SHA256SUMS.txt"
+curl -fL -o asusfanctl-linux-x86_64 "${BASE}/asusfanctl-linux-x86_64"
+sha256sum -c --ignore-missing SHA256SUMS.txt
+chmod 0755 asusfanctl-linux-x86_64
+./asusfanctl-linux-x86_64 install --version "${TAG}"
+```
+
+This is a documentation snippet rather than a tracked `.sh` file: the repository and every release tarball intentionally ship **zero shell or Python scripts** (`v0.8.0+` security invariant), while `asusfanctl install` itself performs the SHA-256-verified download and installation in pure Rust.
 
 ### Installed File Layout (Root vs. User-Space)
 
@@ -118,6 +138,7 @@ cargo build --release --workspace
 ### Updating & Migrating
 
 - **One-time manual upgrade (`v0.7.0 → v0.8.10`):** Because `v0.7.0` looks for the removed `install.sh` asset, upgrade once manually using `./asusfanctl-linux-x86_64 install --version v0.8.10` (or `./target/release/asusfanctl install --version v0.8.10` from a local build; both self-escalate via `sudo` after verifying the payload, and invoking with `sudo` directly also works). Your existing `/var/lib/asus-fan-ctl/` JSON state and `~/.config/asusfangui/settings.json` are preserved automatically.
+- **Upgrading to `v0.9.0`:** Install `v0.9.0` with `./asusfanctl-linux-x86_64 install --version v0.9.0` (or `./target/release/asusfanctl install`) to refresh the 19-entry sudoers allowlist required by the Battery Charge Limit controls. Existing `/var/lib/asus-fan-ctl/` state (including `battery_charge_limit`) and `~/.config/asusfangui/settings.json` are preserved.
 - **Automatic in-app updates (`v0.8.10 → v0.9.0+`):** Open **Tools → Check for Updates…** in `asusfangui`. When an update is available, the modal displays the new version, release notes, and **`[Update Now]`**; clicking **`[Update Now]`** runs `sudo -n /usr/local/bin/asusfanctl self-update` while Host stays alive, which downloads and SHA-256-verifies `asus-fan-setting-<tag>-linux-x86_64.tar.gz`, extracts it into a private `0700` temp directory under `/tmp`, and executes `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>`. Only after `status == "updated"` does the UI child send `PrepareForUpdate`, wait for Host to release its D-Bus name, and relaunch `asusfangui`. `asusfanctl install` drops privileges via `uid`/`gid` + `setgroups(0, null)` for all `~/.local/` writes and desktop/icon cache refreshes (including `hicolor` mtime touch and KDE `kbuildsycoca6`/`kbuildsycoca5`). If an update fails mid-replace, `WatchRestartGuard` restarts `asus-fan-watch.service` so fan drift protection stays active. **Operational note:** `self-update` executes the extracted `asusfanctl` binary from `/tmp`, so `/tmp` must not be mounted `noexec`.
 - **Upgrading from Python v1/v2 or legacy `v0.3–v0.7` installs:** `asusfanctl install` stops `asus-fan-watch.service`, removes old Python modules, `/opt/asus-fan-ctl/uninstall.sh`, `/usr/share/applications/asus-fan-switcher.desktop`, old `/usr/local/bin/asus-fan-*` and `rog-fan-switcher` symlinks, and `/etc/sudoers.d/asus-fan-ctl`, while **preserving your existing `/var/lib/asus-fan-ctl/` JSON state** (`config.json`, `profiles.json`, `factory_default.json`). For legacy v1 upgrades, it archives old `.env` / `mode` files to `/var/lib/asus-fan-ctl/legacy-v1-backup/` and prompts you to run **Setup** once via `asusfangui` or `sudo asusfanctl setup`.
 
@@ -152,6 +173,8 @@ sudo asusfanctl set-mode balanced      # Lock Balanced curve
 sudo asusfanctl set-mode performance   # Lock Performance curve (system Power Mode stays untouched)
 sudo asusfanctl set-mode user1         # Lock custom User 1 curve
 sudo asusfanctl save-profile user1 < profile.json   # Validate (>= factory floor) and save User 1
+sudo asusfanctl battery-limit-status   # Read battery charge-limit support and current/saved threshold (JSON)
+echo 80 | sudo asusfanctl set-battery-limit # Apply and persist an 80% stop threshold (40..100; 100 disables)
 sudo asusfanctl clear-logs             # Clear /var/lib/asus-fan-ctl/events.log (authorized sudoers entry)
 sudo asusfanctl sync --source cli     # Reapply current mode and log source label
 sudo asusfanctl check-update           # Query GitHub Releases for a newer version
@@ -187,7 +210,7 @@ test -z "$(git ls-files '*.sh' '*.py')"
 
 ## Roadmap
 
-- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening), and `v0.8.10` (0%-GPU split-process tray host + on-demand `--ui-window` GPUI child over bounded `16 KiB` JSON-line IPC, pure-Rust `asusfanctl install` / `uninstall` / tarball `self-update`, and zero `.sh`/`.py` files or `python3`/`bash`/`curl` dependencies).
+- Shipped milestones: Stage 1 (`v0.5.0` interactive curve canvas, draft-only export/import, logs/watcher polish), Stage 2 (`v0.6.2` KDE/GNOME System Tray & 3-button update modal), `v0.7.0` (live `Follow System`/`Light`/`Dark` theming, unified ASUS Corporate Blue `#00539B` brand assets, installer privilege drop, and codebase hardening), `v0.8.10` (0%-GPU split-process tray host + on-demand `--ui-window` GPUI child over bounded `16 KiB` JSON-line IPC, pure-Rust `asusfanctl install` / `uninstall` / tarball `self-update`, and zero `.sh`/`.py` files or `python3`/`bash`/`curl` dependencies), and `v0.9.0` (Battery Charge Limit slider with 40–100% Apply-driven sysfs control and boot/wake persistence).
 
 ## Documentation & Community
 
