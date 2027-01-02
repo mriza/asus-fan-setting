@@ -5,7 +5,8 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -631,41 +632,115 @@ fn rewrite_legacy_autostart_content(content: &str) -> Option<String> {
     Some(out)
 }
 
+fn read_regular_file_under_home_nofollow(
+    home: &Path,
+    rel: &Path,
+    max_bytes: u64,
+) -> Result<Option<String>, AsusFanError> {
+    let parent = match rel.parent() {
+        Some(p) => p,
+        None => return Ok(None),
+    };
+    let leaf = match rel.file_name() {
+        Some(name) => name,
+        None => return Ok(None),
+    };
+
+    let c_home = CString::new(home.as_os_str().as_bytes())
+        .map_err(|_| AsusFanError::PrivilegeError("Home path contains a NUL byte.".into()))?;
+    let home_fd = unsafe {
+        libc::open(
+            c_home.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if home_fd < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
+            return Ok(None);
+        }
+        return Err(err.into());
+    }
+    let mut dir = unsafe { File::from_raw_fd(home_fd) };
+
+    for comp in parent.components() {
+        let std::path::Component::Normal(name) = comp else {
+            return Err(AsusFanError::PrivilegeError(format!(
+                "Refusing non-normal path component in {}",
+                rel.display()
+            )));
+        };
+        let c_comp = CString::new(name.as_bytes()).map_err(|_| {
+            AsusFanError::PrivilegeError("Path component contains a NUL byte.".into())
+        })?;
+        let next_fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c_comp.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next_fd < 0 {
+            let err = io::Error::last_os_error();
+            if matches!(
+                err.raw_os_error(),
+                Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
+            ) {
+                return Ok(None);
+            }
+            return Err(err.into());
+        }
+        dir = unsafe { File::from_raw_fd(next_fd) };
+    }
+
+    let c_leaf = CString::new(leaf.as_bytes())
+        .map_err(|_| AsusFanError::PrivilegeError("Filename contains a NUL byte.".into()))?;
+    let leaf_fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            c_leaf.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if leaf_fd < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOENT | libc::ELOOP | libc::EISDIR)
+        ) {
+            return Ok(None);
+        }
+        return Err(err.into());
+    }
+    let file = unsafe { File::from_raw_fd(leaf_fd) };
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return Ok(None);
+    }
+
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Ok(None);
+    }
+    let content = String::from_utf8(buf).map_err(|err| {
+        AsusFanError::StateError(format!("Invalid UTF-8 in {}: {err}", rel.display()))
+    })?;
+    Ok(Some(content))
+}
+
 fn migrate_legacy_autostart(user: &TargetUser, helper: &Path) -> Result<(), AsusFanError> {
     let autostart_rel = Path::new(USER_AUTOSTART_FILE);
-    let Some(rel_parent) = autostart_rel.parent() else {
+    let Some(content) =
+        read_regular_file_under_home_nofollow(&user.home, autostart_rel, MAX_AUTOSTART_BYTES)?
+    else {
         return Ok(());
     };
-    if has_symlink_ancestor_under(&user.home, rel_parent)? {
-        return Ok(());
-    }
-    let autostart_path = user.home.join(autostart_rel);
-    let meta = match fs::symlink_metadata(&autostart_path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
-    };
-    if !meta.file_type().is_file() || meta.len() > MAX_AUTOSTART_BYTES {
-        return Ok(());
-    }
-
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&autostart_path)
-    {
-        Ok(f) => f,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Ok(()),
-        Err(err) => return Err(err.into()),
-    };
-    let mut content = String::new();
-    file.take(MAX_AUTOSTART_BYTES)
-        .read_to_string(&mut content)?;
-
     let Some(rewritten) = rewrite_legacy_autostart_content(&content) else {
         return Ok(());
     };
+    let autostart_path = user.home.join(autostart_rel);
     run_as_target_user(
         user,
         helper,
@@ -1418,13 +1493,14 @@ pub fn run_install(
     env: &HashMap<String, String>,
 ) -> Result<(), AsusFanError> {
     let admin_groups = detect_existing_admin_groups();
-    run_install_with_admin_groups(opts, env, &admin_groups)
+    run_install_inner(opts, env, &admin_groups, None)
 }
 
-fn run_install_with_admin_groups(
+fn run_install_inner(
     opts: &InstallOptions,
     env: &HashMap<String, String>,
     admin_groups: &[&str],
+    forced_target_user: Option<Option<TargetUser>>,
 ) -> Result<(), AsusFanError> {
     if std::env::consts::ARCH != "x86_64" {
         return Err(AsusFanError::UpdateFailed(format!(
@@ -1460,7 +1536,10 @@ fn run_install_with_admin_groups(
         return run_sudo_command(&args, "install");
     }
 
-    let target_user = resolve_target_user(env, &root_prefix, false)?;
+    let target_user = match forced_target_user {
+        Some(user_opt) => user_opt,
+        None => resolve_target_user(env, &root_prefix, false)?,
+    };
 
     let opt_dir = root_join(&root_prefix, "opt/asus-fan-ctl");
     let opt_bin_dir = opt_dir.join("bin");
@@ -2043,6 +2122,64 @@ mod tests {
     }
 
     #[test]
+    fn read_regular_file_under_home_nofollow_blocks_symlink_ancestors_leaf_and_oversize() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let outside = dir.path().join("outside");
+        let canary = outside.join("autostart/asusfangui.desktop");
+        fs::create_dir_all(canary.parent().expect("parent")).expect("mkdir outside");
+        fs::write(&canary, b"Exec=/home/u/.local/bin/asusfangui\n").expect("write canary");
+
+        let rel = Path::new(USER_AUTOSTART_FILE);
+
+        // Symlinked .config directory is rejected without reading target.
+        fs::create_dir_all(&home).expect("mkdir home");
+        symlink(&outside, home.join(".config")).expect("symlink .config");
+        assert_eq!(
+            read_regular_file_under_home_nofollow(&home, rel, MAX_AUTOSTART_BYTES)
+                .expect("symlink ancestor must return Ok(None)"),
+            None
+        );
+
+        // Real .config with symlinked autostart directory is rejected.
+        fs::remove_file(home.join(".config")).expect("unlink .config");
+        fs::create_dir_all(home.join(".config")).expect("mkdir .config");
+        symlink(outside.join("autostart"), home.join(".config/autostart"))
+            .expect("symlink autostart");
+        assert_eq!(
+            read_regular_file_under_home_nofollow(&home, rel, MAX_AUTOSTART_BYTES)
+                .expect("symlink subdir must return Ok(None)"),
+            None
+        );
+
+        // Real .config/autostart with symlinked leaf file is rejected.
+        fs::remove_file(home.join(".config/autostart")).expect("unlink autostart");
+        fs::create_dir_all(home.join(".config/autostart")).expect("mkdir autostart");
+        symlink(&canary, home.join(rel)).expect("symlink leaf");
+        assert_eq!(
+            read_regular_file_under_home_nofollow(&home, rel, MAX_AUTOSTART_BYTES)
+                .expect("symlink leaf must return Ok(None)"),
+            None
+        );
+
+        // Regular file exceeding max_bytes is skipped.
+        fs::remove_file(home.join(rel)).expect("unlink leaf");
+        fs::write(home.join(rel), b"0123456789").expect("write oversize");
+        assert_eq!(
+            read_regular_file_under_home_nofollow(&home, rel, 5)
+                .expect("oversize file must return Ok(None)"),
+            None
+        );
+
+        // Regular file within max_bytes is read cleanly.
+        assert_eq!(
+            read_regular_file_under_home_nofollow(&home, rel, MAX_AUTOSTART_BYTES)
+                .expect("regular file read should succeed"),
+            Some("0123456789".to_string())
+        );
+    }
+
+    #[test]
     fn run_install_succeeds_without_target_user_or_admin_groups() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
@@ -2067,12 +2204,26 @@ mod tests {
             payload_dir: Some(payload),
             ..Default::default()
         };
-        run_install_with_admin_groups(&opts, &env, &[])
-            .expect("install must succeed with no admin groups");
+        run_install_inner(&opts, &env, &[], Some(None))
+            .expect("install must succeed with no admin groups and no target user");
 
         let sudoers = fs::read_to_string(root.join("etc/sudoers.d/asusfanctl")).expect("sudoers");
-        assert!(sudoers.contains("%asusfan ALL=(root) NOPASSWD: "));
+        let lines: Vec<&str> = sudoers.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected %asusfan-only single line, got:\n{sudoers}"
+        );
+        assert!(lines[0].starts_with("%asusfan ALL=(root) NOPASSWD: "));
+        assert!(!sudoers.contains("self-update"));
         assert!(!sudoers.contains('*'));
+        let cmd_count = lines[0]
+            .split_once("NOPASSWD: ")
+            .expect("NOPASSWD")
+            .1
+            .split(", ")
+            .count();
+        assert_eq!(cmd_count, BASE_SUDOERS_COMMANDS.len());
         assert!(root.join("opt/asus-fan-ctl/bin/asusfangui").is_file());
         assert!(root.join("usr/local/bin/asusfangui").exists());
         assert!(root
