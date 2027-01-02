@@ -161,14 +161,35 @@ fn install_payload_and_legacy_cleanup_include_canonical_watch_service() {
 }
 
 #[test]
-fn active_metadata_references_v088_not_legacy_installer_assets() {
+fn active_metadata_references_v010_not_legacy_installer_assets() {
     let root = repo_root();
     let readme = fs::read_to_string(root.join("README.md")).expect("read README");
-    assert!(readme.contains("v0.9.0"));
-    assert!(readme.contains("./asusfanctl-linux-x86_64 install"));
+    for required in [
+        "## TL;DR",
+        ".deb",
+        ".rpm",
+        ".tar.gz",
+        "usermod -aG asusfan",
+        "Flatpak",
+        "v0.10.0",
+        "./asusfanctl-linux-x86_64 install",
+    ] {
+        assert!(readme.contains(required), "README.md missing `{required}`");
+    }
 
     let security = fs::read_to_string(root.join("SECURITY.md")).expect("read SECURITY");
-    assert!(security.contains("v0.9.0+"));
+    for required in ["0.10.x", "%asusfan", "18", "19"] {
+        assert!(
+            security.contains(required),
+            "SECURITY.md missing `{required}`"
+        );
+    }
+
+    let changelog = fs::read_to_string(root.join("CHANGELOG.md")).expect("read CHANGELOG");
+    assert!(
+        changelog.contains("## [0.10.0]"),
+        "CHANGELOG.md missing `## [0.10.0]`"
+    );
 
     let updater =
         fs::read_to_string(root.join("crates/asus-fan-core/src/updater.rs")).expect("read updater");

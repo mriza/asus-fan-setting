@@ -43,10 +43,12 @@ cd asus-fan-setting
 ### Repository Layout
 
 - `crates/asus-fan-core/` — shared domain logic (`hwmon.rs`, `curves.rs`, `power_mode.rs`, `state.rs`, `event_log.rs`, `controller.rs`, `watcher.rs`, `sensors.rs`, `updater.rs`, `installer.rs`, `command.rs`, `fs_util.rs`, `error.rs`) plus `examples/check_properties.rs` and `examples/mutate.rs`
-- `crates/asusfanctl/` — headless CLI, systemd daemon, and pure-Rust installer/uninstaller (`/opt/asus-fan-ctl/bin/asusfanctl`, zero graphics/GUI/OpenSSL linkage)
-- `crates/asusfangui/` — user-space split-process desktop app (`~/.local/bin/asusfangui`), including the 0%-GPU Host/Tray process (`host.rs`), bounded `16 KiB` JSON-line stdio IPC (`ipc.rs`), two-mode entry (`main.rs`), and on-demand GPUI `0.3` child UI (`app.rs`, `backend.rs`, `views.rs`, `theme.rs`, `widgets.rs`, `settings/` (`mod.rs`, `general_tab.rs`, `curves_tab.rs`, `curve_canvas_view.rs`), `settings_store.rs`, `curve_canvas.rs`, `curve_editor.rs`, `logs_model.rs`, `logs_view.rs`, `tray.rs`, `tray_menu.rs`, `tray_model.rs`, `autostart.rs`, `update_modal.rs`, and `update_modal_view.rs`)
-- `systemd/` — `asus-fan-boot.service`, `asus-fan-wake.service`, and `asus-fan-watch.service` unit files
-- `desktop/` — `asusfangui.desktop.in` template rendered into `~/.local/share/applications/asusfangui.desktop`
+- `crates/asusfanctl/` — headless CLI, systemd daemon, and pure-Rust installer/uninstaller (`/usr/bin/asusfanctl` on `.deb`/`.rpm`, `/opt/asus-fan-ctl/bin/asusfanctl` symlinked at `/usr/local/bin/asusfanctl` on manual `.tar.gz`; zero graphics/GUI/D-Bus/OpenSSL linkage)
+- `crates/asusfangui/` — split-process desktop app (`/usr/bin/asusfangui` on `.deb`/`.rpm`, `/opt/asus-fan-ctl/bin/asusfangui` symlinked at `/usr/local/bin/asusfangui` on manual `.tar.gz`), including the 0%-GPU Host/Tray process (`host.rs`), bounded `16 KiB` JSON-line stdio IPC (`ipc.rs`), two-mode entry (`main.rs`), and on-demand GPUI `0.3` child UI (`app.rs`, `backend.rs`, `views.rs`, `theme.rs`, `widgets.rs`, `settings/` (`mod.rs`, `general_tab.rs`, `curves_tab.rs`, `curve_canvas_view.rs`, `battery_limit.rs`), `settings_store.rs`, `curve_canvas.rs`, `curve_editor.rs`, `logs_model.rs`, `logs_view.rs`, `tray.rs`, `tray_menu.rs`, `tray_model.rs`, `autostart.rs`, `update_modal.rs`, and `update_modal_view.rs`)
+- `packaging/deb/` — native Debian/Ubuntu package metadata (`control.in`, `preinst`, `postinst`, `prerm`, `postrm`, `sudoers`)
+- `packaging/rpm/` — native RPM spec and sudoers policy (`asus-fan-setting.spec`, `sudoers`)
+- `systemd/` — `asus-fan-boot.service`, `asus-fan-wake.service`, and `asus-fan-watch.service` unit files (targeting `/usr/local/bin/asusfanctl`; rewritten to `/usr/bin/asusfanctl` during `.deb`/`.rpm` staging)
+- `desktop/` — `asusfangui.desktop.in` template rendered into `/usr/share/applications/asusfangui.desktop` (`.deb`/`.rpm`) or `/usr/local/share/applications/asusfangui.desktop` (manual `.tar.gz`)
 - `verify/` — `100x` authentic failure traces (`red/`) and `ledger.tsv`
 
 ## Non-Negotiable Design Invariants
@@ -61,7 +63,7 @@ Every change must preserve these core constraints:
 7. **Immutable `factory_default.json` & strict custom-profile floor:** Normal operations (`setup`, `set-mode`, `sync`, `watch`, `reset`, `save-profile`, `self-update`, upgrades) must never delete or overwrite the captured factory curve backup, and saving `user1`/`user2` curves below the interpolated `Factory Default` floor must be strictly rejected (never silently auto-lifted).
 8. **Bounded, non-blocking event logging:** Never log periodic temperature/RPM polls or no-op watcher ticks; never let `events.log` I/O failures abort fan operations; cap `events.log` at `300` entries under `.events.lock`; never write `events.log` or state files when `--dry-run` is active.
 9. **Battery-safe GPU polling:** Always check PCI `runtime_status` before calling `nvidia-smi` so a runtime-suspended discrete GPU is never woken up.
-10. **Sudoers, installer & updater security boundaries:** Reject `--state-dir` and strip `ASUS_FAN_*` override env vars when running via `sudo` (`euid == 0` with non-root `SUDO_USER`); honor `ASUS_FAN_TEST_ROOT` only when `euid != 0`; keep `/etc/sudoers.d/asusfanctl` wildcard-free at the fixed 19-entry allowlist (`install`, `uninstall`, and internal helpers are excluded); drop privileges via `CommandExt::uid`/`gid` + `libc::setgroups(0, null)` for all `${target_home}` writes, removals, and cache updates in `installer.rs` (zero root writes, symlink traversal, or `chown` in `$HOME`); enforce HTTPS-only GitHub endpoints (`github.com` / `*.githubusercontent.com`) and SHA-256 verification before `tar -xzf` + `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>` (note `/tmp` must not be mounted `noexec` for `self-update`).
+10. **Sudoers, packaging, installer & updater security boundaries:** Reject `--state-dir` and strip `ASUS_FAN_*` override env vars when running via `sudo` (`euid == 0` with non-root `SUDO_USER`); honor `ASUS_FAN_TEST_ROOT` only when `euid != 0`; keep `/etc/sudoers.d/asusfanctl` wildcard-free with **18** base commands (`.deb`/`.rpm` and `%asusfan`, no `self-update`) and **19** commands (adding `self-update`) only for manual `.tar.gz` admin groups (`%sudo`/`%wheel`, or validated invoking user); enforce `InstallOrigin` guards (`SystemPackage` refuses `self-update`) and bidirectional `.deb`/`.rpm` vs manual `.tar.gz` conflict guards; preserve `%preun` `$1 -eq 0` guard in `packaging/rpm/asus-fan-setting.spec` so upgrades do not stop `asus-fan-watch.service`; drop privileges via `CommandExt::uid`/`gid` + `libc::setgroups(0, null)` for all `${target_home}` migrations, removals, and cache updates in `installer.rs` (zero root writes, symlink traversal, or `chown` in `$HOME`); enforce HTTPS-only GitHub endpoints (`github.com` / `*.githubusercontent.com`) and SHA-256 verification before in-process extraction + `<extracted>/asusfanctl install --from-updater --payload-dir <extracted>` (note `/tmp` must not be mounted `noexec` for `self-update`).
 11. **English-only codebase and docs:** Keep all code, comments, UI text, tests, and documentation in English.
 
 ## Required Verification Before Opening a Pull Request
@@ -88,6 +90,16 @@ ldd target/release/asusfanctl
 test -z "$(git ls-files '*.sh' '*.py')"
 ! grep -n "gpui" crates/asusfangui/src/host.rs
 ! grep -rn "python3" crates/
+
+# 6. Verify packaging metadata locally (sudoers, deb maintainer scripts, .deb, .rpm)
+PATH="/usr/sbin:/sbin:${PATH}" visudo -cf packaging/deb/sudoers
+PATH="/usr/sbin:/sbin:${PATH}" visudo -cf packaging/rpm/sudoers
+for s in preinst postinst prerm postrm; do sh -n "packaging/deb/${s}"; done
+dpkg-deb --root-owner-group --build <deb-stage-dir> asus-fan-setting_0.10.0_amd64.deb
+dpkg-deb --info asus-fan-setting_0.10.0_amd64.deb
+dpkg-deb --contents asus-fan-setting_0.10.0_amd64.deb
+rpmbuild --define "_topdir <rpm-topdir>" --define "app_version 0.10.0" -bb packaging/rpm/asus-fan-setting.spec
+rpm -qp --requires <built-rpm> && rpm -qpl <built-rpm> && rpm -qp --scripts <built-rpm>
 ```
 
 ## Community & Security
@@ -104,4 +116,5 @@ test -z "$(git ls-files '*.sh' '*.py')"
 - [ ] `cargo run --quiet -p asus-fan-core --example mutate` kills all 13 planted defects (`survived=0`) and updates `verify/ledger.tsv`.
 - [ ] `ldd target/release/asusfanctl` shows no GUI, graphics, or OpenSSL libraries.
 - [ ] `test -z "$(git ls-files '*.sh' '*.py')"` passes (and zero `gpui` imports in `host.rs`; zero `python3`/`bash`/`curl` in code or tests).
+- [ ] Packaging checks (`visudo -cf`, `sh -n`, `dpkg-deb`, `rpmbuild -bb`) pass when packaging metadata or workflows are touched.
 - [ ] Commit messages are concise and descriptive (e.g., `feat(curves): ...`, `fix(watcher): ...`, `ci,docs: ...`).

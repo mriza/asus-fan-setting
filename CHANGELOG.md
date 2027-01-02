@@ -5,6 +5,49 @@ All notable changes to `asus-fan-setting` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2027-01-02
+
+### Added
+- **Native `.deb` and `.rpm` system-wide packages (5-asset GitHub Release):**
+  - Added checked-in packaging metadata under `packaging/deb/` (`control.in`, `preinst`, `postinst`, `prerm`, `postrm`, `sudoers`) and `packaging/rpm/` (`asus-fan-setting.spec`, `sudoers`) with zero tracked `.sh` or `.py` files.
+  - Updated `.github/workflows/ci.yml` and `.github/workflows/release.yml` to validate sudoers with `visudo -cf`, build and inspect `.deb` (`dpkg-deb`, `dpkg-shlibdeps`) and `.rpm` (`rpmbuild`, `AutoReq: yes`), and publish 5 assets: `asus-fan-setting_0.10.0_amd64.deb`, `asus-fan-setting-0.10.0-1.x86_64.rpm`, `asus-fan-setting-v0.10.0-linux-x86_64.tar.gz`, `asusfanctl-linux-x86_64`, and `SHA256SUMS.txt`.
+  - Flatpak is explicitly excluded and documented as unsupported because its sandbox cannot write `/sys/class/hwmon`, manage root systemd units, or elevate via `sudo`.
+- **Multi-user hardware authorization & read-only mode:**
+  - Added `InstallOrigin`, `classify_install_origin`, `current_install_origin`, `is_authorized_for_hardware`, `can_control_hardware`, `render_package_sudoers`, and `render_manual_sudoers` in `crates/asus-fan-core/src/installer.rs`.
+  - Automatically creates the `asusfan` system group so admins can grant non-admin users fan and battery control via `sudo usermod -aG asusfan <username>`.
+  - Users outside `sudo`, `wheel`, and `asusfan` (with `uid != 0`) open `asusfangui` in read-only mode: live telemetry remains visible, write controls are disabled, and a banner explains how to join the `asusfan` group.
+- **Upfront `README.md` TL;DR:**
+  - Added `## TL;DR — Quick Install & Update` directly below the hero screenshot with copy-paste commands for Debian/Ubuntu (`.deb`), Fedora/RHEL/openSUSE (`.rpm` + `zypper` note), and manual/other distros (`.tar.gz` / standalone `asusfanctl-linux-x86_64`), plus non-admin group and Flatpak notes.
+
+### Changed
+- **System-wide binary, desktop, and icon layout:**
+  - `.deb`/`.rpm` install to `/usr/bin/asusfanctl`, `/usr/bin/asusfangui`, `/usr/lib/systemd/system/asus-fan-{boot,wake,watch}.service`, `/usr/share/applications/asusfangui.desktop`, and `/usr/share/icons/hicolor/128x128/apps/asusfangui.png`.
+  - Manual `.tar.gz` installs move `asusfangui` system-wide to `/opt/asus-fan-ctl/bin/asusfangui` symlinked at `/usr/local/bin/asusfangui` (with `/usr/local/share/applications/asusfangui.desktop` and `/usr/local/share/icons/hicolor/128x128/apps/asusfangui.png`), sharing `/var/lib/asus-fan-ctl/` state and keeping per-user preferences in `~/.config/asusfangui/settings.json`.
+- **Origin-aware GUI and update behavior:**
+  - `asusfangui` resolves executable, icon, and `sudo -n` CLI paths from `InstallOrigin` (canonicalized to handle symlinks and merged-`/usr`).
+  - System package installs hide `[Update Now]` and show `apt`/`dnf`/`zypper` upgrade instructions in the update modal.
+- **Documentation refresh:**
+  - Updated `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `CHANGELOG.md` for `v0.10.0` (0.10.x support, system-wide paths, 18 vs 19 sudoers allowlists, `InstallOrigin` guards, read-only mode, and packaging checks).
+
+### Security & Fixed
+- **18 vs 19 wildcard-free sudoers split:**
+  - `.deb`/`.rpm` packages and `%asusfan` receive exactly **18** base commands (no `self-update`, no `--state-dir`, no `install`/`uninstall`/`internal-*`).
+  - Only manual `.tar.gz` admin groups (`%sudo`/`%wheel`, or validated fallback invoking user when neither exists) receive the **19th** `self-update` entry.
+- **`InstallOrigin` `self-update` guard:**
+  - `asusfanctl self-update` refuses to run when executing from `/usr/bin/asusfanctl` (`SystemPackage`).
+- **Bidirectional dual-install conflict guards:**
+  - `asusfanctl install` and `uninstall` refuse when `/usr/bin/asusfanctl` exists.
+  - `.deb` `preinst` and `.rpm` `%pre` (`$1 -eq 1`) refuse when `/opt/asus-fan-ctl`, `/usr/local/bin/asusfanctl`, or `/usr/local/bin/asus-fan-ctl` exists, instructing users to back up `/var/lib/asus-fan-ctl` and run `sudo /usr/local/bin/asusfanctl uninstall`.
+- **RPM `%preun` upgrade ordering fix:**
+  - Guarded `.rpm` `%preun` with `[ "$1" -eq 0 ]` so package upgrades (where new `%post` runs before old `%preun`) do not stop `asus-fan-watch.service`.
+  - RPM spec installs `/etc/sudoers.d/asusfanctl` with `%attr(0440,root,root)` and without `%config(noreplace)` so security policy updates always apply.
+- **Autostart migration TOCTOU fix:**
+  - Hardened autostart desktop file migration in `installer.rs` and added test coverage for `target_user = None` install flows.
+
+### Upgrade & Migration Notes
+- **`v0.9.0 → v0.10.0` via in-app `[Update Now]` (manual `.tar.gz`):** `v0.10.0` removes `~/.local/bin/asusfangui` immediately without leaving a compatibility symlink, preserves `~/.config/asusfangui/settings.json`, and rewrites `~/.config/autostart/asusfangui.desktop` to `/usr/local/bin/asusfangui --minimized` with `Icon=asusfangui`. Relaunch the app **once manually** from your application menu or `/usr/local/bin/asusfangui`; subsequent `v0.10.0+` updates relaunch automatically.
+- **Switching from manual `.tar.gz` to `.deb`/`.rpm`:** Back up `/var/lib/asus-fan-ctl` if you want to keep saved profiles or the battery charge limit, run `sudo /usr/local/bin/asusfanctl uninstall`, remove any leftover `~/.local/` files if `uninstall` was not run from your desktop user session, then install the `.deb` or `.rpm` package.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added
