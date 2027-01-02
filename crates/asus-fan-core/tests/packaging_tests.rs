@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use asus_fan_core::installer::{run_install, run_uninstall, InstallOptions};
+use asus_fan_core::installer::{
+    render_package_sudoers, run_install, run_uninstall, InstallOptions,
+};
 use tempfile::TempDir;
 
 fn repo_root() -> PathBuf {
@@ -221,4 +223,195 @@ fn repository_contains_no_shell_scripts_or_python_files() {
         tracked.trim().is_empty(),
         "repository must not track .sh or .py files, found:\n{tracked}"
     );
+}
+
+fn extract_rpm_section<'a>(spec: &'a str, header: &str) -> &'a str {
+    let start = spec
+        .lines()
+        .position(|line| line.trim() == header)
+        .unwrap_or_else(|| panic!("missing RPM section header {header}"));
+    let mut offset = 0usize;
+    for line in spec.lines().take(start + 1) {
+        offset += line.len() + 1;
+    }
+    let rest = spec.get(offset..).unwrap_or("");
+    let end = rest
+        .lines()
+        .position(|line| {
+            let t = line.trim();
+            t == "%pre"
+                || t == "%post"
+                || t == "%preun"
+                || t == "%postun"
+                || t == "%files"
+                || t == "%install"
+                || t == "%build"
+                || t == "%prep"
+                || t == "%description"
+                || t == "%changelog"
+        })
+        .map(|line_idx| {
+            rest.lines()
+                .take(line_idx)
+                .map(|l| l.len() + 1)
+                .sum::<usize>()
+        })
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[test]
+fn packaged_sudoers_match_core_renderer_byte_for_byte() {
+    let root = repo_root();
+    let deb_expected =
+        render_package_sudoers("sudo", "/usr/bin/asusfanctl").expect("render deb sudoers");
+    let deb_actual =
+        fs::read_to_string(root.join("packaging/deb/sudoers")).expect("read packaging/deb/sudoers");
+    assert_eq!(deb_actual, deb_expected);
+
+    let rpm_expected =
+        render_package_sudoers("wheel", "/usr/bin/asusfanctl").expect("render rpm sudoers");
+    let rpm_actual =
+        fs::read_to_string(root.join("packaging/rpm/sudoers")).expect("read packaging/rpm/sudoers");
+    assert_eq!(rpm_actual, rpm_expected);
+
+    assert!(!deb_actual.contains("self-update"));
+    assert!(!rpm_actual.contains("self-update"));
+}
+
+#[test]
+fn debian_maintainer_scripts_pass_sh_syntax_and_guard_conflicts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = repo_root();
+    for script in ["preinst", "postinst", "prerm", "postrm"] {
+        let path = root.join("packaging/deb").join(script);
+        let meta =
+            fs::metadata(&path).unwrap_or_else(|e| panic!("missing {}: {e}", path.display()));
+        assert!(
+            meta.permissions().mode() & 0o111 != 0,
+            "{} must be executable",
+            path.display()
+        );
+        let content = fs::read_to_string(&path).expect("read deb script");
+        assert!(
+            content.starts_with("#!/bin/sh\n"),
+            "{} must start with #!/bin/sh",
+            path.display()
+        );
+        let status = Command::new("sh")
+            .args(["-n"])
+            .arg(&path)
+            .status()
+            .expect("run sh -n");
+        assert!(status.success(), "sh -n failed for {}", path.display());
+    }
+
+    let preinst = fs::read_to_string(root.join("packaging/deb/preinst")).expect("read preinst");
+    assert!(preinst.contains("install"));
+    for conflict in [
+        "/opt/asus-fan-ctl",
+        "/usr/local/bin/asusfanctl",
+        "/usr/local/bin/asus-fan-ctl",
+    ] {
+        assert!(
+            preinst.contains(conflict),
+            "preinst missing conflict check for {conflict}"
+        );
+    }
+    assert!(preinst.contains("/var/lib/asus-fan-ctl"));
+    assert!(preinst.contains("sudo /usr/local/bin/asusfanctl uninstall"));
+
+    let postinst = fs::read_to_string(root.join("packaging/deb/postinst")).expect("read postinst");
+    assert!(postinst.contains("getent group asusfan >/dev/null || groupadd -r asusfan || true"));
+    assert!(postinst.contains("[ -d /run/systemd/system ]"));
+    assert!(postinst.contains("command -v update-desktop-database"));
+    assert!(postinst.contains("command -v gtk-update-icon-cache"));
+    assert!(postinst.contains("command -v touch"));
+
+    let prerm = fs::read_to_string(root.join("packaging/deb/prerm")).expect("read prerm");
+    assert!(prerm.contains("upgrade"));
+    assert!(prerm.contains("remove"));
+    assert!(prerm.contains("[ -d /run/systemd/system ]"));
+    assert!(prerm.contains("/usr/bin/asusfanctl reset"));
+
+    let postrm = fs::read_to_string(root.join("packaging/deb/postrm")).expect("read postrm");
+    assert_eq!(
+        postrm.matches("/var/lib/asus-fan-ctl").count(),
+        1,
+        "postrm must reference /var/lib/asus-fan-ctl exactly once (inside purge)"
+    );
+    let purge_pos = postrm.find("purge").expect("postrm must handle purge");
+    let rm_pos = postrm
+        .find("rm -rf /var/lib/asus-fan-ctl")
+        .expect("postrm must remove /var/lib/asus-fan-ctl on purge");
+    assert!(
+        rm_pos > purge_pos,
+        "postrm must remove /var/lib/asus-fan-ctl only inside purge branch"
+    );
+    assert!(postrm.contains("command -v update-desktop-database"));
+    assert!(postrm.contains("command -v gtk-update-icon-cache"));
+    assert!(postrm.contains("command -v touch"));
+}
+
+#[test]
+fn rpm_spec_guards_upgrade_ordering_conflicts_and_sudoers() {
+    let root = repo_root();
+    let spec = fs::read_to_string(root.join("packaging/rpm/asus-fan-setting.spec"))
+        .expect("read rpm spec");
+
+    assert!(spec.contains("%define app_version"));
+    assert!(spec.contains("AutoReq: yes"));
+    assert!(spec.contains("Requires: sudo, systemd"));
+    assert!(spec.contains("%attr(0440,root,root) /etc/sudoers.d/asusfanctl"));
+    assert!(
+        !spec.contains("noreplace"),
+        "RPM spec must not mark /etc/sudoers.d/asusfanctl as noreplace"
+    );
+
+    let pre = extract_rpm_section(&spec, "%pre");
+    assert!(pre.contains("[ \"$1\" -eq 1 ]"));
+    for conflict in [
+        "/opt/asus-fan-ctl",
+        "/usr/local/bin/asusfanctl",
+        "/usr/local/bin/asus-fan-ctl",
+    ] {
+        assert!(
+            pre.contains(conflict),
+            "RPM %pre missing conflict check for {conflict}"
+        );
+    }
+    assert!(pre.contains("/var/lib/asus-fan-ctl"));
+    assert!(pre.contains("sudo /usr/local/bin/asusfanctl uninstall"));
+
+    let post = extract_rpm_section(&spec, "%post");
+    assert!(post.contains("getent group asusfan >/dev/null || groupadd -r asusfan || true"));
+    assert!(post.contains("[ -d /run/systemd/system ]"));
+    assert!(post.contains("command -v update-desktop-database"));
+    assert!(post.contains("command -v gtk-update-icon-cache"));
+    assert!(post.contains("command -v touch"));
+
+    let preun = extract_rpm_section(&spec, "%preun");
+    assert!(preun.contains("[ \"$1\" -eq 0 ]"));
+    assert!(
+        !preun.contains("-ge 1") && !preun.contains("-gt 0"),
+        "RPM %preun must not act on upgrades ($1 -ge 1)"
+    );
+    assert!(preun.contains("[ -d /run/systemd/system ]"));
+    assert!(preun.contains(
+        "systemctl stop asus-fan-boot.service asus-fan-wake.service asus-fan-watch.service"
+    ));
+    assert!(preun.contains(
+        "systemctl disable asus-fan-boot.service asus-fan-wake.service asus-fan-watch.service"
+    ));
+    assert!(preun.contains("/usr/bin/asusfanctl reset"));
+
+    let postun = extract_rpm_section(&spec, "%postun");
+    assert!(
+        !postun.contains("/var/lib/asus-fan-ctl"),
+        "RPM %postun must never delete /var/lib/asus-fan-ctl"
+    );
+    assert!(postun.contains("command -v update-desktop-database"));
+    assert!(postun.contains("command -v gtk-update-icon-cache"));
+    assert!(postun.contains("command -v touch"));
 }

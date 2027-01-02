@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    configure)
+        getent group asusfan >/dev/null || groupadd -r asusfan || true
+
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || true
+            systemctl enable asus-fan-boot.service asus-fan-wake.service asus-fan-watch.service || true
+            systemctl restart asus-fan-boot.service || true
+            systemctl restart asus-fan-watch.service || true
+        fi
+
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database -q /usr/share/applications || true
+        fi
+        if command -v touch >/dev/null 2>&1; then
+            touch -c /usr/share/icons/hicolor || true
+        fi
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+        fi
+        ;;
+esac

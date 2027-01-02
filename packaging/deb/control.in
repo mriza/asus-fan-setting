@@ -1,0 +1,13 @@
+Package: asus-fan-setting
+Version: @VERSION@
+Architecture: amd64
+Section: utils
+Priority: optional
+Maintainer: mriza <mriza@users.noreply.github.com>
+Homepage: https://github.com/mriza/asus-fan-setting
+Depends: @DEPENDS@
+Description: ASUS fan curve and battery charge limit manager for Linux
+ System-wide daemon, CLI (asusfanctl), and desktop GUI/tray switcher
+ (asusfangui) for ASUS laptops running Linux. Supports Factory Default,
+ Auto Power Mode, Quiet, Balanced, Performance, and custom fan curves
+ plus battery charge limit control.

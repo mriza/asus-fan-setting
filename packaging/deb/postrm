@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v touch >/dev/null 2>&1; then
+    touch -c /usr/share/icons/hicolor || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+fi
+
+case "${1:-}" in
+    purge)
+        rm -rf /var/lib/asus-fan-ctl
+        ;;
+esac

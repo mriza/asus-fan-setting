@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    install)
+        if [ -e /opt/asus-fan-ctl ] || [ -L /opt/asus-fan-ctl ] \
+            || [ -e /usr/local/bin/asusfanctl ] || [ -L /usr/local/bin/asusfanctl ] \
+            || [ -e /usr/local/bin/asus-fan-ctl ] || [ -L /usr/local/bin/asus-fan-ctl ]; then
+            cat >&2 <<'EOF'
+asus-fan-setting: an existing manual installation was detected (/opt/asus-fan-ctl,
+/usr/local/bin/asusfanctl, or /usr/local/bin/asus-fan-ctl).
+
+To preserve saved fan profiles or the battery charge limit, back up
+/var/lib/asus-fan-ctl first. Then remove the manual installation with:
+  sudo /usr/local/bin/asusfanctl uninstall
+before installing this .deb package.
+EOF
+            exit 1
+        fi
+        ;;
+esac

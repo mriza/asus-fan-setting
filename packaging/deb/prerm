@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    upgrade)
+        if [ -d /run/systemd/system ]; then
+            systemctl stop asus-fan-watch.service || true
+        fi
+        ;;
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl stop asus-fan-boot.service asus-fan-wake.service asus-fan-watch.service || true
+            systemctl disable asus-fan-boot.service asus-fan-wake.service asus-fan-watch.service || true
+        fi
+        if [ -f /var/lib/asus-fan-ctl/factory_default.json ] && [ -x /usr/bin/asusfanctl ]; then
+            /usr/bin/asusfanctl reset || true
+        fi
+        ;;
+esac
