@@ -127,6 +127,7 @@ jobs:
           grep -qx 'Icon=asusfangui' "${DESKTOP_FILE}"
 
           # Build and inspect .deb package
+          umask 0022
           DEB_DIR="${WORK_DIR}/deb"
           mkdir -p \
             "${DEB_DIR}/DEBIAN" \
@@ -173,10 +174,22 @@ jobs:
             fi
           done
 
-          sed \
-            -e "s|@VERSION@|${VERSION}|g" \
-            -e "s|@DEPENDS@|${DEPENDS}|g" \
-            packaging/deb/control.in > "${DEB_DIR}/DEBIAN/control"
+          VER="${VERSION}" DEPS="${DEPENDS}" awk '
+            function replace_all(s, token, val,    pos, out, tlen) {
+              out = ""
+              tlen = length(token)
+              while ((pos = index(s, token)) > 0) {
+                out = out substr(s, 1, pos - 1) val
+                s = substr(s, pos + tlen)
+              }
+              return out s
+            }
+            {
+              $0 = replace_all($0, "@VERSION@", ENVIRON["VER"])
+              $0 = replace_all($0, "@DEPENDS@", ENVIRON["DEPS"])
+              print
+            }
+          ' packaging/deb/control.in > "${DEB_DIR}/DEBIAN/control"
           chmod 0644 "${DEB_DIR}/DEBIAN/control"
           if grep -qE '@(VERSION|DEPENDS)@' "${DEB_DIR}/DEBIAN/control"; then
             echo "ERROR: unresolved template placeholder in DEBIAN/control" >&2

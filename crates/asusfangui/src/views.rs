@@ -460,7 +460,8 @@ impl FanSwitcherApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let hover_bg = palette.bg_hover;
-        let manual_enabled = self.mode_choice == MainModeChoice::Manual && !self.busy;
+        let controls_enabled = self.can_control_hardware && !self.busy;
+        let manual_enabled = controls_enabled && self.mode_choice == MainModeChoice::Manual;
         let selected_label = manual_profile_label(&self.manual_profile);
         let mut dropdown_btn = div()
             .id("manual-profile-button")
@@ -495,7 +496,7 @@ impl FanSwitcherApp {
                     cx.stop_propagation();
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_manual_dropdown(cx)));
-        } else {
+        } else if controls_enabled {
             dropdown_btn = dropdown_btn.opacity(0.45);
         }
 
@@ -504,78 +505,85 @@ impl FanSwitcherApp {
         for (choice, row_id, label) in MAIN_MODE_RADIOS {
             let selected = self.mode_choice == choice;
             let is_manual_row = choice == MainModeChoice::Manual;
-            container = container.child(
-                div()
-                    .id(row_id)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
+            let mut row = div()
+                .id(row_id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(if selected {
+                    palette.bg_card
+                } else {
+                    palette.bg_root
+                }))
+                .border_1()
+                .border_color(rgb(if selected {
+                    palette.bg_btn_primary
+                } else {
+                    palette.bg_root
+                }));
+
+            if controls_enabled {
+                row = row
                     .cursor_pointer()
-                    .bg(rgb(if selected {
-                        palette.bg_card
-                    } else {
-                        palette.bg_root
-                    }))
-                    .border_1()
-                    .border_color(rgb(if selected {
-                        palette.bg_btn_primary
-                    } else {
-                        palette.bg_root
-                    }))
                     .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_mode_choice(choice, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .size(px(14.0))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(if selected {
-                                        palette.text_accent
-                                    } else {
-                                        palette.text_muted
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(selected, |dot| {
-                                        dot.child(
-                                            div()
-                                                .size(px(7.0))
-                                                .rounded_full()
-                                                .bg(rgb(palette.text_accent)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(if selected {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    }))
-                                    .child(label),
-                            ),
-                    )
-                    .when_some(
-                        if is_manual_row {
-                            dropdown_slot.take()
-                        } else {
-                            None
-                        },
-                        |row, btn| row.child(btn),
-                    ),
+                    }));
+            } else {
+                row = row.opacity(0.45);
+            }
+
+            container = container.child(
+                row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(14.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(if selected {
+                                    palette.text_accent
+                                } else {
+                                    palette.text_muted
+                                }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(selected, |dot| {
+                                    dot.child(
+                                        div()
+                                            .size(px(7.0))
+                                            .rounded_full()
+                                            .bg(rgb(palette.text_accent)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if selected {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_secondary
+                                }))
+                                .child(label),
+                        ),
+                )
+                .when_some(
+                    if is_manual_row {
+                        dropdown_slot.take()
+                    } else {
+                        None
+                    },
+                    |row, btn| row.child(btn),
+                ),
             );
         }
 
@@ -784,7 +792,7 @@ impl Render for FanSwitcherApp {
             .when(self.tools_menu_open, |el| {
                 el.child(deferred(self.render_tools_dropdown(&palette, cx)))
             })
-            .when(self.manual_dropdown_open, |el| {
+            .when(self.manual_dropdown_open && can_apply, |el| {
                 el.child(deferred(self.render_manual_dropdown(&palette, cx)))
             })
             .when(self.confirm_reset_open, |el| {

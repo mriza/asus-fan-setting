@@ -968,7 +968,7 @@ impl FanSwitcherApp {
     }
 
     pub fn toggle_manual_dropdown(&mut self, cx: &mut Context<Self>) {
-        if self.mode_choice != MainModeChoice::Manual || self.busy {
+        if !self.can_control_hardware || self.mode_choice != MainModeChoice::Manual || self.busy {
             return;
         }
         self.tools_menu_open = false;
@@ -985,6 +985,9 @@ impl FanSwitcherApp {
     }
 
     pub fn select_mode_choice(&mut self, choice: MainModeChoice, cx: &mut Context<Self>) {
+        if !self.can_control_hardware || self.busy {
+            return;
+        }
         let changed = self.mode_choice != choice || self.manual_dropdown_open;
         self.mode_choice = choice;
         self.manual_dropdown_open = false;
@@ -994,6 +997,9 @@ impl FanSwitcherApp {
     }
 
     pub fn select_manual_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
+        if !self.can_control_hardware || self.busy {
+            return;
+        }
         let (_, normalized) = split_user_mode(Some(profile), &self.manual_profile);
         self.mode_choice = MainModeChoice::Manual;
         self.manual_profile = normalized;

@@ -225,6 +225,11 @@ fn release_and_ci_workflows_publish_and_guard_v010_assets() {
     assert!(release.contains("chmod 0440"));
     assert!(release.contains("@VERSION@"));
     assert!(release.contains("@DEPENDS@"));
+    assert!(release.contains("umask 0022"));
+    assert!(release.contains("ENVIRON[\"VER\"]"));
+    assert!(release.contains("ENVIRON[\"DEPS\"]"));
+    assert!(!release.contains("s|@DEPENDS@|"));
+    assert!(!release.contains("s|@VERSION@|"));
     assert!(release.contains("grep -Eq '(^|/)[^/]+\\.(sh|py)$'"));
     assert!(release.contains("systemd/asus-fan-watch.service"));
     assert!(release.contains("desktop/asusfangui.desktop.in"));
@@ -250,6 +255,11 @@ fn release_and_ci_workflows_publish_and_guard_v010_assets() {
     assert!(ci.contains("rpm -qp --requires"));
     assert!(ci.contains("rpm -qpl"));
     assert!(ci.contains("rpm -qp --scripts"));
+    assert!(ci.contains("umask 0022"));
+    assert!(ci.contains("ENVIRON[\"VER\"]"));
+    assert!(ci.contains("ENVIRON[\"DEPS\"]"));
+    assert!(!ci.contains("s|@DEPENDS@|"));
+    assert!(!ci.contains("s|@VERSION@|"));
     assert!(ci.contains("grep -Eq '(^|/)[^/]+\\.(sh|py)$'"));
     assert!(ci.contains("test -z \"$(git ls-files '*.sh' '*.py')\""));
 }

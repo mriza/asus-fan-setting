@@ -147,7 +147,7 @@ cargo build --release --workspace
   1. If you want to keep saved fan profiles or your battery charge limit, back up `/var/lib/asus-fan-ctl` first (for example: `sudo cp -a /var/lib/asus-fan-ctl /tmp/asus-fan-ctl-backup`).
   2. Remove the manual installation: `sudo /usr/local/bin/asusfanctl uninstall` (or run `asusfanctl uninstall` from your desktop user session).
   3. If `uninstall` was not run from your desktop user session, remove any leftover per-user files under `~/.local/bin/asusfangui`, `~/.local/share/applications/asusfangui.desktop`, and `~/.local/share/icons/hicolor/128x128/apps/asusfangui.png`.
-  4. Install the `.deb` or `.rpm`, and restore `/var/lib/asus-fan-ctl` if you backed it up.
+  4. If you backed up `/var/lib/asus-fan-ctl`, restore it **before** installing the `.deb` or `.rpm` (`preinst`/`%pre` does not block on it); then install the package. If you restore it afterward, run `sudo systemctl restart asus-fan-boot.service asus-fan-watch.service`.
   *(The reverse direction is also guarded: `asusfanctl install` and `asusfanctl uninstall` refuse to run when `/usr/bin/asusfanctl` exists.)*
 - **Upgrading `v0.9.0 → v0.10.0` via in-app `[Update Now]` (manual `.tar.gz`):** `v0.10.0` moves `asusfangui` system-wide to `/usr/local/bin/asusfangui` and removes `~/.local/bin/asusfangui` immediately **without leaving a compatibility symlink**. Because the old `v0.9.0` process tries to relaunch `~/.local/bin/asusfangui`, relaunch the app **once manually** from your application menu or `/usr/local/bin/asusfangui` after the update finishes. Subsequent `v0.10.0+` in-app updates relaunch automatically. Your `/var/lib/asus-fan-ctl/` JSON state and `~/.config/asusfangui/settings.json` are preserved, and `~/.config/autostart/asusfangui.desktop` (if present) is rewritten to `/usr/local/bin/asusfangui --minimized` with `Icon=asusfangui`.
 - **Upgrading `.deb` / `.rpm` installs:** Use your package manager (`sudo apt install ./asus-fan-setting_<ver>_amd64.deb`, `sudo dnf upgrade ./asus-fan-setting-<ver>-1.x86_64.rpm`, or `sudo zypper install ./asus-fan-setting-<ver>-1.x86_64.rpm`). Existing `/var/lib/asus-fan-ctl/` state and `~/.config/asusfangui/settings.json` are preserved. RPM upgrades keep `asus-fan-watch.service` running across the transaction.
@@ -164,7 +164,7 @@ cargo build --release --workspace
   ```sh
   asusfanctl uninstall
   ```
-  Self-elevates via `sudo` (running `sudo asusfanctl uninstall` directly also works), stops active watcher services, restores **Factory Default** fan curves, drops privileges to clean per-user artifacts (including `~/.config/asusfangui/` and `~/.config/autostart/asusfangui.desktop`), and removes `/opt/asus-fan-ctl/`, `/usr/local/bin/`, `/usr/local/share/`, `/etc/systemd/system/`, `/etc/sudoers.d/asusfanctl`, and `/var/lib/asus-fan-ctl/`.
+  Self-elevates via `sudo` (running `sudo asusfanctl uninstall` directly also works), stops active watcher services, restores **Factory Default** fan curves, drops privileges to clean per-user artifacts (including `~/.config/asusfangui/` and `~/.config/autostart/asusfangui.desktop`), removes `asus-fan-setting`'s binaries, desktop/icon files, and unit symlinks inside `/usr/local/bin/`, `/usr/local/share/`, and `/etc/systemd/system/` (leaving those shared directories intact), and removes `/opt/asus-fan-ctl/`, `/etc/sudoers.d/asusfanctl`, and `/var/lib/asus-fan-ctl/`.
 
 ## CLI & GUI Usage
 

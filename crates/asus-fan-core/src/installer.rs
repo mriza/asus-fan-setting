@@ -1274,6 +1274,21 @@ fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), AsusFanError> {
     Ok(())
 }
 
+fn asusfan_only_sudoers_warning(
+    admin_groups: &[&str],
+    fallback_user: Option<&str>,
+) -> Option<&'static str> {
+    if admin_groups.is_empty() && fallback_user.is_none() {
+        Some(
+            "Warning: No admin group (sudo/wheel) or non-root target user detected; \
+             /etc/sudoers.d/asusfanctl grants access only to %asusfan. \
+             Add desktop users with `sudo usermod -aG asusfan <user>` or re-run with `TARGET_USER=<user>`.",
+        )
+    } else {
+        None
+    }
+}
+
 fn install_sudoers_rule_with(
     sudoers_dir: &Path,
     admin_groups: &[&str],
@@ -1317,6 +1332,9 @@ fn install_sudoers_rule_with(
 
     tmp.persist(sudoers_dir.join("asusfanctl"))
         .map_err(|err| err.error)?;
+    if let Some(warning) = asusfan_only_sudoers_warning(admin_groups, fallback_user) {
+        eprintln!("{warning}");
+    }
     Ok(())
 }
 
@@ -2725,5 +2743,16 @@ mod tests {
         assert!(is_authorized_for_hardware(1000, &["users", "asusfan"]));
         assert!(!is_authorized_for_hardware(1000, &["users", "video"]));
         assert!(!is_authorized_for_hardware(1000, &[]));
+    }
+
+    #[test]
+    fn asusfan_only_sudoers_warning_fires_only_without_admin_or_target_user() {
+        let warn = asusfan_only_sudoers_warning(&[], None)
+            .expect("warning expected when no admin groups and no fallback user");
+        assert!(warn.contains("sudo usermod -aG asusfan <user>"));
+        assert!(warn.contains("TARGET_USER=<user>"));
+        assert!(asusfan_only_sudoers_warning(&["sudo"], None).is_none());
+        assert!(asusfan_only_sudoers_warning(&[], Some("alice")).is_none());
+        assert!(asusfan_only_sudoers_warning(&["wheel"], Some("alice")).is_none());
     }
 }
