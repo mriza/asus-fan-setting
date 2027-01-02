@@ -17,8 +17,43 @@ use crate::controller::FanController;
 use crate::error::AsusFanError;
 use crate::state::StateStore;
 
+/// Exact 18 base subcommands permitted without wildcards in all sudoers policies.
+pub const BASE_SUDOERS_COMMANDS: &[&str] = &[
+    "status",
+    "status --with-curves",
+    "battery-limit-status",
+    "set-battery-limit",
+    "setup",
+    "set-mode factory",
+    "set-mode auto",
+    "set-mode quiet",
+    "set-mode balanced",
+    "set-mode performance",
+    "set-mode user1",
+    "set-mode user2",
+    "save-profile user1",
+    "save-profile user2",
+    "clear-logs",
+    "sync",
+    "reset",
+    "check-update",
+];
+
+/// Admin-only 19th subcommand permitted exclusively on manual tarball installs.
+pub const SELF_UPDATE_SUDOERS_COMMAND: &str = "self-update";
+
 /// Exact 19-entry wildcard-free sudoers allowlist suffix (preceded by `<user> `).
 pub const SUDOERS_RULE_PREFIX: &str = "ALL=(root) NOPASSWD: /usr/local/bin/asusfanctl status, /usr/local/bin/asusfanctl status --with-curves, /usr/local/bin/asusfanctl battery-limit-status, /usr/local/bin/asusfanctl set-battery-limit, /usr/local/bin/asusfanctl setup, /usr/local/bin/asusfanctl set-mode factory, /usr/local/bin/asusfanctl set-mode auto, /usr/local/bin/asusfanctl set-mode quiet, /usr/local/bin/asusfanctl set-mode balanced, /usr/local/bin/asusfanctl set-mode performance, /usr/local/bin/asusfanctl set-mode user1, /usr/local/bin/asusfanctl set-mode user2, /usr/local/bin/asusfanctl save-profile user1, /usr/local/bin/asusfanctl save-profile user2, /usr/local/bin/asusfanctl clear-logs, /usr/local/bin/asusfanctl sync, /usr/local/bin/asusfanctl reset, /usr/local/bin/asusfanctl check-update, /usr/local/bin/asusfanctl self-update";
+
+const MANUAL_CTL_PATH: &str = "/usr/local/bin/asusfanctl";
+const HARDWARE_CONTROL_GROUPS: &[&str] = &["sudo", "wheel", "asusfan"];
+
+/// Indicates whether the running binary belongs to a system package or manual install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOrigin {
+    SystemPackage,
+    ManualTarball,
+}
 
 /// Required files inside a release payload directory.
 pub const REQUIRED_PAYLOAD_FILES: &[&str] = &[
@@ -206,6 +241,175 @@ pub fn validate_target_username(raw: &str) -> Result<(), AsusFanError> {
         )));
     }
     Ok(())
+}
+
+/// Classifies an executable path as package-managed (`/usr/bin/*`) or manual.
+pub fn classify_install_origin(exe_path: &Path) -> InstallOrigin {
+    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+    if resolved == Path::new("/usr/bin/asusfanctl") || resolved == Path::new("/usr/bin/asusfangui")
+    {
+        InstallOrigin::SystemPackage
+    } else {
+        InstallOrigin::ManualTarball
+    }
+}
+
+/// Classifies the currently running executable, defaulting to `ManualTarball` on error.
+pub fn current_install_origin() -> InstallOrigin {
+    std::env::current_exe()
+        .map(|exe| classify_install_origin(&exe))
+        .unwrap_or(InstallOrigin::ManualTarball)
+}
+
+/// Returns true if `uid` is root or `member_groups` grants hardware fan/battery control.
+pub fn is_authorized_for_hardware(uid: u32, member_groups: &[&str]) -> bool {
+    uid == 0
+        || member_groups
+            .iter()
+            .any(|group| HARDWARE_CONTROL_GROUPS.contains(group))
+}
+
+fn lookup_group_gid(group_name: &str) -> Option<libc::gid_t> {
+    let c_name = CString::new(group_name).ok()?;
+    let mut buf_size = 4096usize;
+    loop {
+        let mut buf = vec![0u8; buf_size];
+        let mut grp = std::mem::MaybeUninit::<libc::group>::zeroed();
+        let mut result: *mut libc::group = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getgrnam_r(
+                c_name.as_ptr(),
+                grp.as_mut_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE {
+            buf_size = buf_size.saturating_mul(2);
+            if buf_size > MAX_PASSWD_BUF_BYTES {
+                return None;
+            }
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        let grp = unsafe { grp.assume_init() };
+        return Some(grp.gr_gid);
+    }
+}
+
+/// Checks whether the current process is authorized to control hardware via sudoers.
+pub fn can_control_hardware() -> bool {
+    let euid = current_euid();
+    if euid == 0 {
+        return true;
+    }
+
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    let mut gids = if count > 0 {
+        let mut buf = vec![0 as libc::gid_t; count as usize];
+        let actual = unsafe { libc::getgroups(count, buf.as_mut_ptr()) };
+        if actual >= 0 {
+            buf.truncate(actual as usize);
+            buf
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let egid = unsafe { libc::getegid() };
+    if !gids.contains(&egid) {
+        gids.push(egid);
+    }
+
+    let mut matched = Vec::with_capacity(HARDWARE_CONTROL_GROUPS.len());
+    for &group in HARDWARE_CONTROL_GROUPS {
+        if lookup_group_gid(group).is_some_and(|gid| gids.contains(&gid)) {
+            matched.push(group);
+        }
+    }
+    is_authorized_for_hardware(euid, &matched)
+}
+
+/// Renders one wildcard-free sudoers rule line ending with `\n`.
+pub fn render_sudoers_line(
+    subject: &str,
+    ctl_path: &str,
+    include_self_update: bool,
+) -> Result<String, AsusFanError> {
+    let name = subject.strip_prefix('%').unwrap_or(subject);
+    validate_target_username(name)?;
+
+    if !ctl_path.starts_with('/')
+        || ctl_path
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        || ctl_path.contains([',', '*', ':', ';'])
+    {
+        return Err(AsusFanError::PrivilegeError(format!(
+            "Invalid CLI path for sudoers rule: {ctl_path:?}."
+        )));
+    }
+
+    let extra_len = if include_self_update {
+        2 + ctl_path.len() + 1 + SELF_UPDATE_SUDOERS_COMMAND.len()
+    } else {
+        0
+    };
+    let mut line = String::with_capacity(
+        subject.len() + 26 + BASE_SUDOERS_COMMANDS.len() * (ctl_path.len() + 24) + extra_len,
+    );
+    line.push_str(subject);
+    line.push_str(" ALL=(root) NOPASSWD: ");
+    for (idx, cmd) in BASE_SUDOERS_COMMANDS.iter().enumerate() {
+        if idx > 0 {
+            line.push_str(", ");
+        }
+        line.push_str(ctl_path);
+        line.push(' ');
+        line.push_str(cmd);
+    }
+    if include_self_update {
+        line.push_str(", ");
+        line.push_str(ctl_path);
+        line.push(' ');
+        line.push_str(SELF_UPDATE_SUDOERS_COMMAND);
+    }
+    line.push('\n');
+    Ok(line)
+}
+
+/// Renders the two-line package-managed sudoers policy (18 commands, no `self-update`).
+pub fn render_package_sudoers(admin_group: &str, ctl_path: &str) -> Result<String, AsusFanError> {
+    let mut out = render_sudoers_line(&format!("%{admin_group}"), ctl_path, false)?;
+    out.push_str(&render_sudoers_line("%asusfan", ctl_path, false)?);
+    Ok(out)
+}
+
+/// Renders the manual-install sudoers policy with 19 commands for admins and 18 for `%asusfan`.
+pub fn render_manual_sudoers(
+    admin_groups: &[&str],
+    fallback_user: Option<&str>,
+) -> Result<String, AsusFanError> {
+    let mut out = String::new();
+    if !admin_groups.is_empty() {
+        for group in admin_groups {
+            out.push_str(&render_sudoers_line(
+                &format!("%{group}"),
+                MANUAL_CTL_PATH,
+                true,
+            )?);
+        }
+    } else if let Some(user) = fallback_user {
+        validate_target_username(user)?;
+        out.push_str(&render_sudoers_line(user, MANUAL_CTL_PATH, true)?);
+    }
+    out.push_str(&render_sudoers_line("%asusfan", MANUAL_CTL_PATH, false)?);
+    Ok(out)
 }
 
 /// Renders the fixed 19-entry wildcard-free sudoers rule for `target_user`.
@@ -1909,5 +2113,184 @@ mod tests {
         assert!(!root.join("etc/sudoers.d/asusfanctl").exists());
         assert!(!root.join("opt/asus-fan-ctl").exists());
         assert!(!root.join("usr/local/bin/asusfanctl").exists());
+    }
+
+    #[test]
+    fn classify_install_origin_distinguishes_system_package_and_manual() {
+        assert_eq!(
+            classify_install_origin(Path::new("/usr/bin/asusfanctl")),
+            InstallOrigin::SystemPackage
+        );
+        assert_eq!(
+            classify_install_origin(Path::new("/usr/bin/asusfangui")),
+            InstallOrigin::SystemPackage
+        );
+        for manual in [
+            "/usr/local/bin/asusfanctl",
+            "/usr/local/bin/asusfangui",
+            "/opt/asus-fan-ctl/bin/asusfanctl",
+            "/home/u/target/release/asusfangui",
+        ] {
+            assert_eq!(
+                classify_install_origin(Path::new(manual)),
+                InstallOrigin::ManualTarball,
+                "expected ManualTarball for {manual}"
+            );
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("real-asusfanctl");
+        fs::write(&target, b"bin").expect("write target");
+        let link = dir.path().join("link-asusfanctl");
+        symlink(&target, &link).expect("create symlink");
+        assert_eq!(classify_install_origin(&link), InstallOrigin::ManualTarball);
+    }
+
+    #[test]
+    fn render_package_sudoers_emits_18_commands_without_self_update() {
+        assert_eq!(BASE_SUDOERS_COMMANDS.len(), 18);
+        assert_eq!(SELF_UPDATE_SUDOERS_COMMAND, "self-update");
+        assert_eq!(
+            BASE_SUDOERS_COMMANDS,
+            &[
+                "status",
+                "status --with-curves",
+                "battery-limit-status",
+                "set-battery-limit",
+                "setup",
+                "set-mode factory",
+                "set-mode auto",
+                "set-mode quiet",
+                "set-mode balanced",
+                "set-mode performance",
+                "set-mode user1",
+                "set-mode user2",
+                "save-profile user1",
+                "save-profile user2",
+                "clear-logs",
+                "sync",
+                "reset",
+                "check-update",
+            ]
+        );
+
+        for admin_group in ["sudo", "wheel"] {
+            let rendered = render_package_sudoers(admin_group, "/usr/bin/asusfanctl")
+                .expect("package sudoers should render");
+            assert!(rendered.ends_with('\n'));
+            assert!(!rendered.contains("self-update"));
+            assert!(!rendered.contains('*'));
+
+            let lines: Vec<&str> = rendered.lines().collect();
+            assert_eq!(lines.len(), 2);
+
+            let expected_subjects = [format!("%{admin_group}"), "%asusfan".to_string()];
+            for (line, subject) in lines.iter().zip(expected_subjects.iter()) {
+                let prefix = format!("{subject} ALL=(root) NOPASSWD: ");
+                let cmd_list = line.strip_prefix(&prefix).expect("line prefix mismatch");
+                let entries: Vec<&str> = cmd_list.split(", ").collect();
+                assert_eq!(entries.len(), 18);
+                for (entry, cmd) in entries.iter().zip(BASE_SUDOERS_COMMANDS.iter()) {
+                    assert_eq!(*entry, format!("/usr/bin/asusfanctl {cmd}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_manual_sudoers_handles_admin_groups_fallback_and_asusfan_only() {
+        let with_admins = render_manual_sudoers(&["sudo", "wheel"], Some("alice"))
+            .expect("admin groups sudoers should render");
+        assert!(with_admins.ends_with('\n'));
+        assert!(!with_admins.contains('*'));
+        assert!(!with_admins.contains("alice"));
+        let lines: Vec<&str> = with_admins.lines().collect();
+        assert_eq!(lines.len(), 3);
+        for (line, subject, expected_len, has_self_update) in [
+            (lines[0], "%sudo", 19, true),
+            (lines[1], "%wheel", 19, true),
+            (lines[2], "%asusfan", 18, false),
+        ] {
+            let prefix = format!("{subject} ALL=(root) NOPASSWD: ");
+            let cmd_list = line.strip_prefix(&prefix).expect("line prefix mismatch");
+            let entries: Vec<&str> = cmd_list.split(", ").collect();
+            assert_eq!(entries.len(), expected_len);
+            assert_eq!(
+                cmd_list.contains("/usr/local/bin/asusfanctl self-update"),
+                has_self_update
+            );
+        }
+
+        let with_fallback =
+            render_manual_sudoers(&[], Some("alice")).expect("fallback user sudoers should render");
+        let fb_lines: Vec<&str> = with_fallback.lines().collect();
+        assert_eq!(fb_lines.len(), 2);
+        assert!(fb_lines[0].starts_with("alice ALL=(root) NOPASSWD: "));
+        assert!(fb_lines[0].contains("/usr/local/bin/asusfanctl self-update"));
+        assert_eq!(
+            fb_lines[0]
+                .strip_prefix("alice ALL=(root) NOPASSWD: ")
+                .expect("alice prefix")
+                .split(", ")
+                .count(),
+            19
+        );
+        assert!(fb_lines[1].starts_with("%asusfan ALL=(root) NOPASSWD: "));
+        assert!(!fb_lines[1].contains("self-update"));
+
+        let asusfan_only =
+            render_manual_sudoers(&[], None).expect("asusfan-only sudoers should render");
+        let only_lines: Vec<&str> = asusfan_only.lines().collect();
+        assert_eq!(only_lines.len(), 1);
+        assert!(only_lines[0].starts_with("%asusfan ALL=(root) NOPASSWD: "));
+        assert!(!only_lines[0].contains("self-update"));
+        assert_eq!(
+            only_lines[0]
+                .strip_prefix("%asusfan ALL=(root) NOPASSWD: ")
+                .expect("asusfan prefix")
+                .split(", ")
+                .count(),
+            18
+        );
+
+        for bad in ["root", "ALL", "bad;user", "", "%sudo"] {
+            assert!(matches!(
+                render_package_sudoers(bad, "/usr/bin/asusfanctl"),
+                Err(AsusFanError::PrivilegeError(_))
+            ));
+            assert!(matches!(
+                render_manual_sudoers(&[bad], None),
+                Err(AsusFanError::PrivilegeError(_))
+            ));
+            assert!(matches!(
+                render_manual_sudoers(&[], Some(bad)),
+                Err(AsusFanError::PrivilegeError(_))
+            ));
+        }
+
+        for bad_ctl in [
+            "",
+            "relative/asusfanctl",
+            "/usr/bin/asus fanctl",
+            "/usr/bin/asusfanctl\n",
+            "/usr/bin/asusfanctl,foo",
+            "/usr/bin/asusfan*",
+        ] {
+            assert!(matches!(
+                render_sudoers_line("%sudo", bad_ctl, false),
+                Err(AsusFanError::PrivilegeError(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn is_authorized_for_hardware_allows_root_or_expected_groups_only() {
+        assert!(is_authorized_for_hardware(0, &[]));
+        assert!(is_authorized_for_hardware(1000, &["sudo"]));
+        assert!(is_authorized_for_hardware(1000, &["wheel"]));
+        assert!(is_authorized_for_hardware(1000, &["asusfan"]));
+        assert!(is_authorized_for_hardware(1000, &["users", "asusfan"]));
+        assert!(!is_authorized_for_hardware(1000, &["users", "video"]));
+        assert!(!is_authorized_for_hardware(1000, &[]));
     }
 }
