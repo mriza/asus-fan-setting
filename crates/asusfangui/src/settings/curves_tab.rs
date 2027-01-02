@@ -374,7 +374,10 @@ impl SettingsView {
     }
 
     pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
-        if self.saving || !is_editable_profile(&self.selected_profile) {
+        if !self.app.read(cx).can_control_hardware
+            || self.saving
+            || !is_editable_profile(&self.selected_profile)
+        {
             return;
         }
         let Some(draft) = &self.draft else {

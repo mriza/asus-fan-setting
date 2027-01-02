@@ -8,16 +8,33 @@ pub const RESTART_WARNING_COPY: &str =
     "This update will download the latest release, replace the installed binaries \
      (asusfanctl and asusfangui), and automatically restart the application when finished.";
 
+pub const PACKAGE_MANAGED_UPDATE_COPY: &str =
+    "This installation is managed by your system package manager (.deb / .rpm). \
+     Download and install the updated package from the release page instead of running \
+     an in-app self-update.";
+
 /// State of the in-window Check for Updates modal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateModalState {
     Hidden,
     Checking,
-    UpToDate { current: String },
-    Ahead { current: String, latest: String },
-    Available { info: UpdateCheckResult },
-    Updating { target_version: String },
-    Error { message: String },
+    UpToDate {
+        current: String,
+    },
+    Ahead {
+        current: String,
+        latest: String,
+    },
+    Available {
+        info: UpdateCheckResult,
+        self_update_supported: bool,
+    },
+    Updating {
+        target_version: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 /// Events driving `UpdateModalState`.
@@ -47,8 +64,17 @@ impl UpdateModalState {
         !matches!(self, Self::Hidden)
     }
 
-    /// Advance the modal state machine without performing any I/O or subprocess calls.
+    /// Advance the modal state machine with self-update allowed.
     pub fn transition(self, event: UpdateEvent) -> (Self, UpdateAction) {
+        self.transition_with_policy(event, true)
+    }
+
+    /// Advance the modal state machine without performing any I/O or subprocess calls.
+    pub fn transition_with_policy(
+        self,
+        event: UpdateEvent,
+        self_update_supported: bool,
+    ) -> (Self, UpdateAction) {
         match (self, event) {
             (
                 Self::Hidden
@@ -60,7 +86,13 @@ impl UpdateModalState {
             ) => (Self::Checking, UpdateAction::CheckLatest),
             (Self::Error { .. }, UpdateEvent::Retry) => (Self::Checking, UpdateAction::CheckLatest),
             (Self::Checking, UpdateEvent::CheckSucceeded(info)) => match info.relation {
-                UpdateRelation::Outdated => (Self::Available { info }, UpdateAction::None),
+                UpdateRelation::Outdated => (
+                    Self::Available {
+                        info,
+                        self_update_supported,
+                    },
+                    UpdateAction::None,
+                ),
                 UpdateRelation::UpToDate => (
                     Self::UpToDate {
                         current: info.current_version,
@@ -78,12 +110,30 @@ impl UpdateModalState {
             (Self::Checking, UpdateEvent::CheckFailed(message)) => {
                 (Self::Error { message }, UpdateAction::None)
             }
-            (Self::Available { info }, UpdateEvent::ConfirmUpdate) => (
-                Self::Updating {
-                    target_version: info.latest_version,
+            (
+                Self::Available {
+                    info,
+                    self_update_supported: state_supported,
                 },
-                UpdateAction::RunSelfUpdate(vec!["self-update"]),
-            ),
+                UpdateEvent::ConfirmUpdate,
+            ) => {
+                if self_update_supported && state_supported {
+                    (
+                        Self::Updating {
+                            target_version: info.latest_version,
+                        },
+                        UpdateAction::RunSelfUpdate(vec!["self-update"]),
+                    )
+                } else {
+                    (
+                        Self::Available {
+                            info,
+                            self_update_supported: state_supported,
+                        },
+                        UpdateAction::None,
+                    )
+                }
+            }
             (Self::Updating { .. }, UpdateEvent::UpdateSucceeded) => {
                 (Self::Hidden, UpdateAction::None)
             }

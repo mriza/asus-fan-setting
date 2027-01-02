@@ -5,15 +5,21 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use asus_fan_core::installer::{current_install_origin, InstallOrigin};
 use gpui::BackgroundExecutor;
 
-const DEFAULT_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
+const SYSTEM_CTL_BIN: &str = "/usr/bin/asusfanctl";
+const MANUAL_CTL_BIN: &str = "/usr/local/bin/asusfanctl";
+const SYSTEM_GUI_BIN: &str = "/usr/bin/asusfangui";
+const MANUAL_GUI_BIN: &str = "/usr/local/bin/asusfangui";
+const SYSTEM_ICON_PATH: &str = "/usr/share/icons/hicolor/128x128/apps/asusfangui.png";
+const MANUAL_ICON_PATH: &str = "/usr/local/share/icons/hicolor/128x128/apps/asusfangui.png";
 const BUNDLED_ICON_PNG: &[u8] = include_bytes!("../../../assets/asus-icon.png");
 
 /// Returned when a background worker thread panics or exits without sending a result.
@@ -92,9 +98,18 @@ fn split_command_tokens(raw: &str) -> Vec<String> {
     tokens
 }
 
-/// Build the `sudo -n` command vector with an explicit `ASUS_FAN_CTL_CMD` override value.
-pub fn build_privileged_cmd_with_override(
+/// Return the default `asusfanctl` executable path for the given installation origin.
+pub fn default_ctl_bin_for_origin(origin: InstallOrigin) -> &'static str {
+    match origin {
+        InstallOrigin::SystemPackage => SYSTEM_CTL_BIN,
+        InstallOrigin::ManualTarball => MANUAL_CTL_BIN,
+    }
+}
+
+/// Build the `sudo -n` command vector for `origin` with an explicit override value.
+pub fn build_privileged_cmd_with_origin_and_override(
     args: &[&str],
+    origin: InstallOrigin,
     override_cmd: Option<&str>,
 ) -> Vec<String> {
     let base_cmd = override_cmd
@@ -102,7 +117,7 @@ pub fn build_privileged_cmd_with_override(
         .filter(|s| !s.is_empty())
         .map(split_command_tokens)
         .filter(|tokens| !tokens.is_empty())
-        .unwrap_or_else(|| vec![DEFAULT_CTL_BIN.to_string()]);
+        .unwrap_or_else(|| vec![default_ctl_bin_for_origin(origin).to_string()]);
 
     let mut cmd = Vec::with_capacity(2 + base_cmd.len() + args.len());
     cmd.push("sudo".to_string());
@@ -112,34 +127,71 @@ pub fn build_privileged_cmd_with_override(
     cmd
 }
 
+/// Build the `sudo -n` command vector with an explicit `ASUS_FAN_CTL_CMD` override value,
+/// defaulting to the manual tarball CLI path.
+pub fn build_privileged_cmd_with_override(
+    args: &[&str],
+    override_cmd: Option<&str>,
+) -> Vec<String> {
+    build_privileged_cmd_with_origin_and_override(args, InstallOrigin::ManualTarball, override_cmd)
+}
+
 /// Build the `sudo -n` command vector, honoring `ASUS_FAN_CTL_CMD` when set.
 pub fn build_privileged_cmd(args: &[&str]) -> Vec<String> {
     let override_cmd = env::var("ASUS_FAN_CTL_CMD").ok();
-    build_privileged_cmd_with_override(args, override_cmd.as_deref())
+    build_privileged_cmd_with_origin_and_override(
+        args,
+        current_install_origin(),
+        override_cmd.as_deref(),
+    )
 }
 
-fn user_home_dir() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .filter(|h| !h.is_empty())
+/// Return the expected system-wide GUI binary path for the current install origin.
+pub fn installed_gui_path() -> Option<PathBuf> {
+    let path = match current_install_origin() {
+        InstallOrigin::SystemPackage => SYSTEM_GUI_BIN,
+        InstallOrigin::ManualTarball => MANUAL_GUI_BIN,
+    };
+    Some(PathBuf::from(path))
+}
+
+/// Return the first existing system-wide app icon path in origin-preferred order.
+pub fn installed_icon_path_for_origin(origin: InstallOrigin) -> Option<PathBuf> {
+    let candidates = match origin {
+        InstallOrigin::SystemPackage => [SYSTEM_ICON_PATH, MANUAL_ICON_PATH],
+        InstallOrigin::ManualTarball => [MANUAL_ICON_PATH, SYSTEM_ICON_PATH],
+    };
+    candidates
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
         .map(PathBuf::from)
 }
 
-pub fn installed_gui_path() -> Option<PathBuf> {
-    user_home_dir().map(|h| h.join(".local/bin/asusfangui"))
-}
-
+/// Return the first existing system-wide app icon path for the current install origin.
 pub fn installed_icon_path() -> Option<PathBuf> {
-    user_home_dir().map(|h| h.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"))
+    installed_icon_path_for_origin(current_install_origin())
 }
 
-/// Resolve the GUI executable path, preferring an installed `~/.local/bin/asusfangui`.
+/// Resolve the GUI executable path for `origin`, falling back to `env::current_exe()`.
+pub fn resolve_gui_executable_for_origin(origin: InstallOrigin) -> Option<PathBuf> {
+    let preferred = match origin {
+        InstallOrigin::SystemPackage => SYSTEM_GUI_BIN,
+        InstallOrigin::ManualTarball => MANUAL_GUI_BIN,
+    };
+    let candidate = PathBuf::from(preferred);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        env::current_exe().ok()
+    }
+}
+
+/// Resolve the GUI executable path for the current install origin.
 pub fn resolve_gui_executable() -> Option<PathBuf> {
-    installed_gui_path()
-        .filter(|p| p.is_file())
-        .or_else(|| env::current_exe().ok())
+    resolve_gui_executable_for_origin(current_install_origin())
 }
 
-/// Load the app icon from `~/.local/share/icons/...` or fall back to the embedded PNG.
+/// Load the app icon from the system hicolor directory or fall back to the embedded PNG.
 pub fn load_app_icon_bytes() -> Vec<u8> {
     if let Some(path) = installed_icon_path() {
         if let Ok(bytes) = fs::read(path) {
@@ -151,7 +203,7 @@ pub fn load_app_icon_bytes() -> Vec<u8> {
     BUNDLED_ICON_PNG.to_vec()
 }
 
-/// Spawn `~/.local/bin/asusfangui` (or current exe) detached in a new session (`setsid`).
+/// Spawn the installed `asusfangui` (or current exe) detached in a new session (`setsid`).
 pub fn spawn_detached_self() -> Result<(), io::Error> {
     let target = resolve_gui_executable().ok_or_else(|| {
         io::Error::new(

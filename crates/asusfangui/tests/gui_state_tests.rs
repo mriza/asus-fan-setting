@@ -9,6 +9,7 @@ use asus_fan_core::curves::{
     interpolate_pwm, parse_and_validate_profile_import, pct_to_pwm, ChannelCurves,
 };
 use asus_fan_core::event_log::{LogEntry, LogLevel};
+use asus_fan_core::installer::InstallOrigin;
 use asus_fan_core::sensors::Temperatures;
 use asus_fan_core::updater::{UpdateCheckResult, UpdateRelation};
 use asusfangui::app::{
@@ -19,6 +20,9 @@ use asusfangui::app::{
 };
 use asusfangui::autostart::{
     render_autostart_desktop, resolve_autostart_path, sync_autostart_file,
+};
+use asusfangui::backend::{
+    build_privileged_cmd_with_origin_and_override, default_ctl_bin_for_origin,
 };
 use asusfangui::curve_canvas::{
     compute_plot_rect, data_to_plot, factory_reference_polyline, forbidden_floor_polygon,
@@ -42,7 +46,9 @@ use asusfangui::tray_model::{
 };
 use asusfangui::update_modal::{
     truncate_release_notes, UpdateAction, UpdateEvent, UpdateModalState,
+    PACKAGE_MANAGED_UPDATE_COPY,
 };
+use asusfangui::views::{format_read_only_banner, READ_ONLY_BANNER_COPY};
 
 fn make_status(channels: &[&str], system_power_mode: &str) -> StatusPayload {
     let channel_vec: Vec<String> = channels.iter().map(|c| c.to_string()).collect();
@@ -207,8 +213,11 @@ fn update_modal_state_never_starts_update_before_confirm() {
     assert_eq!(dispatched, vec![vec!["self-update".to_string()]]);
 
     // Cancel from Available returns to Hidden with zero subprocess calls.
-    let (cancelled, cancel_action) =
-        UpdateModalState::Available { info }.transition(UpdateEvent::Close);
+    let (cancelled, cancel_action) = UpdateModalState::Available {
+        info,
+        self_update_supported: true,
+    }
+    .transition(UpdateEvent::Close);
     assert!(matches!(cancelled, UpdateModalState::Hidden));
     assert_eq!(cancel_action, UpdateAction::None);
 
@@ -247,8 +256,11 @@ fn update_modal_three_button_transitions() {
     let info = sample_update_info();
 
     // Available + OpenAndCheck -> (Checking, CheckLatest).
-    let (next, action) =
-        UpdateModalState::Available { info: info.clone() }.transition(UpdateEvent::OpenAndCheck);
+    let (next, action) = UpdateModalState::Available {
+        info: info.clone(),
+        self_update_supported: true,
+    }
+    .transition(UpdateEvent::OpenAndCheck);
     assert_eq!(next, UpdateModalState::Checking);
     assert_eq!(action, UpdateAction::CheckLatest);
 
@@ -953,6 +965,7 @@ fn tray_model_tooltip_menu_argb32_and_close_guard() {
         gpu_rpm: Some(3600),
         alert_level: None,
         busy: false,
+        can_control_hardware: true,
     };
     let tip = format_tray_tooltip(&active);
     assert!(tip.contains("Performance"), "tip={tip}");
@@ -990,6 +1003,7 @@ fn tray_model_tooltip_menu_argb32_and_close_guard() {
         gpu_rpm: None,
         alert_level: None,
         busy: false,
+        can_control_hardware: true,
     };
     assert_eq!(
         format_tray_tooltip(&uninit),
@@ -1415,4 +1429,190 @@ fn brand_assets_match_asus_corporate_blue_spec() {
         }
     }
     assert!(opaque_count > 100, "logotype must contain visible pixels");
+}
+
+#[test]
+fn build_privileged_cmd_uses_origin_default_and_honors_override() {
+    assert_eq!(
+        default_ctl_bin_for_origin(InstallOrigin::SystemPackage),
+        "/usr/bin/asusfanctl"
+    );
+    assert_eq!(
+        default_ctl_bin_for_origin(InstallOrigin::ManualTarball),
+        "/usr/local/bin/asusfanctl"
+    );
+    assert_eq!(
+        build_privileged_cmd_with_origin_and_override(
+            &["set-mode", "balanced"],
+            InstallOrigin::SystemPackage,
+            None,
+        ),
+        vec!["sudo", "-n", "/usr/bin/asusfanctl", "set-mode", "balanced"]
+    );
+    assert_eq!(
+        build_privileged_cmd_with_origin_and_override(
+            &["set-mode", "balanced"],
+            InstallOrigin::ManualTarball,
+            None,
+        ),
+        vec![
+            "sudo",
+            "-n",
+            "/usr/local/bin/asusfanctl",
+            "set-mode",
+            "balanced"
+        ]
+    );
+    for origin in [InstallOrigin::SystemPackage, InstallOrigin::ManualTarball] {
+        assert_eq!(
+            build_privileged_cmd_with_origin_and_override(
+                &["set-mode", "quiet"],
+                origin,
+                Some("/tmp/mock-ctl"),
+            ),
+            vec!["sudo", "-n", "/tmp/mock-ctl", "set-mode", "quiet"]
+        );
+    }
+}
+
+#[test]
+fn update_modal_hides_and_blocks_self_update_on_system_package() {
+    assert!(
+        PACKAGE_MANAGED_UPDATE_COPY.contains(".deb")
+            && PACKAGE_MANAGED_UPDATE_COPY.contains(".rpm"),
+        "unexpected package-managed copy: {PACKAGE_MANAGED_UPDATE_COPY}"
+    );
+
+    let info = sample_update_info();
+    let (state, action) = UpdateModalState::Checking
+        .transition_with_policy(UpdateEvent::CheckSucceeded(info.clone()), false);
+    assert_eq!(action, UpdateAction::None);
+    assert_eq!(
+        state,
+        UpdateModalState::Available {
+            info: info.clone(),
+            self_update_supported: false,
+        }
+    );
+
+    let (after_confirm, confirm_action) =
+        state.transition_with_policy(UpdateEvent::ConfirmUpdate, false);
+    assert_eq!(confirm_action, UpdateAction::None);
+    assert_eq!(
+        after_confirm,
+        UpdateModalState::Available {
+            info: info.clone(),
+            self_update_supported: false,
+        }
+    );
+
+    // Even if policy flips to true, an Available state marked unsupported must refuse ConfirmUpdate.
+    let (still_blocked, blocked_action) =
+        after_confirm.transition_with_policy(UpdateEvent::ConfirmUpdate, true);
+    assert_eq!(blocked_action, UpdateAction::None);
+    assert!(matches!(
+        still_blocked,
+        UpdateModalState::Available {
+            self_update_supported: false,
+            ..
+        }
+    ));
+
+    let (manual_state, _) =
+        UpdateModalState::Checking.transition_with_policy(UpdateEvent::CheckSucceeded(info), true);
+    assert!(matches!(
+        manual_state,
+        UpdateModalState::Available {
+            self_update_supported: true,
+            ..
+        }
+    ));
+    let (updating, update_action) =
+        manual_state.transition_with_policy(UpdateEvent::ConfirmUpdate, true);
+    assert_eq!(
+        updating,
+        UpdateModalState::Updating {
+            target_version: "0.5.0".to_string(),
+        }
+    );
+    assert_eq!(
+        update_action,
+        UpdateAction::RunSelfUpdate(vec!["self-update"])
+    );
+}
+
+#[test]
+fn tray_menu_disables_mode_actions_when_read_only() {
+    let read_only = TraySnapshot {
+        initialized: true,
+        user_mode: Some("balanced".to_string()),
+        effective_profile: Some("balanced".to_string()),
+        system_power_mode: "balanced".to_string(),
+        cpu_temp_c: Some(50),
+        cpu_rpm: Some(2500),
+        gpu_label: "45°C".to_string(),
+        gpu_rpm: Some(2200),
+        alert_level: None,
+        busy: false,
+        can_control_hardware: false,
+    };
+
+    let items = build_tray_menu_items(&read_only);
+    let mut mode_count = 0usize;
+    let mut utility_labels = Vec::new();
+    for entry in items {
+        if let TrayMenuEntry::Action {
+            text,
+            enabled,
+            command,
+            ..
+        } = entry
+        {
+            match command {
+                TrayCommand::SelectMode(_) => {
+                    mode_count += 1;
+                    assert!(
+                        !enabled,
+                        "mode action '{text}' must be disabled in read-only mode"
+                    );
+                }
+                TrayCommand::ShowMainWindow
+                | TrayCommand::OpenSettings
+                | TrayCommand::OpenLogs
+                | TrayCommand::OpenCheckUpdate
+                | TrayCommand::Quit => {
+                    assert!(enabled, "utility action '{text}' must remain enabled");
+                    utility_labels.push(text);
+                }
+                TrayCommand::ToggleMainWindow
+                | TrayCommand::WatcherLost
+                | TrayCommand::WatcherAvailable => {}
+            }
+        }
+    }
+    assert_eq!(mode_count, 7);
+    assert_eq!(
+        utility_labels,
+        vec![
+            "Open Switcher",
+            "Settings…",
+            "Logs…",
+            "Check for Updates…",
+            "Quit",
+        ]
+    );
+}
+
+#[test]
+fn read_only_banner_includes_usermod_command_and_formats_username() {
+    assert!(READ_ONLY_BANNER_COPY.contains("sudo usermod -aG asusfan"));
+    assert!(READ_ONLY_BANNER_COPY.contains("<username>"));
+
+    let with_user = format_read_only_banner(Some("alice"));
+    assert!(with_user.contains("sudo usermod -aG asusfan alice"));
+    assert!(!with_user.contains("<username>"));
+
+    let fallback = format_read_only_banner(Some("  "));
+    assert_eq!(fallback, READ_ONLY_BANNER_COPY);
+    assert_eq!(format_read_only_banner(None), READ_ONLY_BANNER_COPY);
 }

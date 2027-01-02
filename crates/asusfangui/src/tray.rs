@@ -702,6 +702,7 @@ mod tests {
             gpu_rpm: Some(2200),
             alert_level: Some(LogLevel::Info),
             busy: false,
+            can_control_hardware: true,
         }
     }
 

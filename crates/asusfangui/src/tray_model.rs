@@ -55,6 +55,7 @@ pub struct TraySnapshot {
     pub gpu_rpm: Option<i32>,
     pub alert_level: Option<LogLevel>,
     pub busy: bool,
+    pub can_control_hardware: bool,
 }
 
 /// Commands emitted from D-Bus SNI/DBusMenu/single-instance callbacks to the GPUI loop.
@@ -167,7 +168,7 @@ pub fn build_tray_menu_items(snapshot: &TraySnapshot) -> Vec<TrayMenuEntry> {
     });
     items.push(TrayMenuEntry::Separator { id: 2 });
 
-    let mode_enabled = snapshot.initialized && !snapshot.busy;
+    let mode_enabled = snapshot.initialized && snapshot.can_control_hardware && !snapshot.busy;
     for (idx, (mode_id, label)) in MODE_MENU_ITEMS.iter().enumerate() {
         items.push(TrayMenuEntry::Action {
             id: 3 + idx as i32,

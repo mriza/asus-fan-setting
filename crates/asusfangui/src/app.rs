@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use asus_fan_core::controller::StatusPayload;
 use asus_fan_core::event_log::{EventLog, LogEntry, MAX_LOG_ENTRIES};
+use asus_fan_core::installer::{can_control_hardware, current_install_origin, InstallOrigin};
 use asus_fan_core::updater::{check_latest_release, SelfUpdateResult};
 use asus_fan_core::APP_VERSION;
 use gpui::{
@@ -205,6 +206,7 @@ pub struct FanSwitcherApp {
     pub logs_window: Option<WindowHandle<LogsView>>,
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
+    pub can_control_hardware: bool,
     pub tray: Option<Arc<TrayHandle>>,
     host_ipc: Option<Arc<HostIpcBridge>>,
     host_tray_available: bool,
@@ -385,6 +387,7 @@ impl FanSwitcherApp {
             logs_window: None,
             minimize_to_tray: initial_settings.minimize_to_tray,
             start_minimized: initial_settings.start_minimized,
+            can_control_hardware: can_control_hardware(),
             tray: None,
             host_ipc: None,
             host_tray_available: false,
@@ -413,6 +416,7 @@ impl FanSwitcherApp {
             gpu_rpm: self.status.fan_rpm.get("gpu").copied().flatten(),
             alert_level: latest_alert_level(&self.log_entries),
             busy: self.busy,
+            can_control_hardware: self.can_control_hardware,
         }
     }
 
@@ -628,7 +632,7 @@ impl FanSwitcherApp {
                 self.open_update_check(cx);
             }
             TrayCommand::SelectMode(mode) => {
-                if self.status.initialized && !self.busy {
+                if self.can_control_hardware && self.status.initialized && !self.busy {
                     self.apply_mode(mode, true, cx);
                 }
             }
@@ -1036,7 +1040,7 @@ impl FanSwitcherApp {
     }
 
     pub fn do_setup(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.can_control_hardware || self.busy {
             return;
         }
         self.busy = true;
@@ -1085,7 +1089,7 @@ impl FanSwitcherApp {
     }
 
     fn apply_mode(&mut self, mode: String, reveal_on_error: bool, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.can_control_hardware || self.busy {
             return;
         }
         self.busy = true;
@@ -1140,7 +1144,7 @@ impl FanSwitcherApp {
     }
 
     pub fn open_reset_confirm(&mut self, cx: &mut Context<Self>) {
-        if !self.status.initialized || self.busy {
+        if !self.can_control_hardware || !self.status.initialized || self.busy {
             return;
         }
         self.tools_menu_open = false;
@@ -1155,7 +1159,7 @@ impl FanSwitcherApp {
     }
 
     pub fn confirm_reset(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.can_control_hardware || self.busy {
             return;
         }
         self.confirm_reset_open = false;
@@ -1223,7 +1227,9 @@ impl FanSwitcherApp {
         let prev = std::mem::replace(&mut self.update_modal, UpdateModalState::Hidden);
         let canceled_check =
             matches!(prev, UpdateModalState::Checking) && matches!(event, UpdateEvent::Close);
-        let (next, action) = prev.transition(event);
+        let self_update_supported =
+            matches!(current_install_origin(), InstallOrigin::ManualTarball);
+        let (next, action) = prev.transition_with_policy(event, self_update_supported);
         if canceled_check {
             self.update_check_gen = self.update_check_gen.wrapping_add(1);
         }

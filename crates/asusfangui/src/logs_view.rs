@@ -9,7 +9,7 @@ use crate::app::{format_command_error, run_privileged_cmd, FanSwitcherApp};
 use crate::backend::{await_blocking_task, spawn_blocking_task};
 use crate::logs_model::{can_clear_logs, filter_entries, format_entries_for_copy, LogFilter};
 use crate::theme::ThemePalette;
-use crate::views::CloseWindow;
+use crate::views::{render_read_only_banner, CloseWindow};
 use crate::widgets::{button_danger, button_secondary};
 
 const FILTER_OPTIONS: [(LogFilter, &str, &str); 3] = [
@@ -126,7 +126,7 @@ impl LogsView {
     }
 
     fn request_clear(&mut self, cx: &mut Context<Self>) {
-        if self.clearing {
+        if !self.app.read(cx).can_control_hardware || self.clearing {
             return;
         }
         self.confirming_clear = true;
@@ -142,7 +142,7 @@ impl LogsView {
     }
 
     fn confirm_clear(&mut self, cx: &mut Context<Self>) {
-        if self.clearing {
+        if !self.app.read(cx).can_control_hardware || self.clearing {
             return;
         }
         self.confirming_clear = false;
@@ -279,18 +279,20 @@ impl LogsView {
 
 impl Render for LogsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, entries_snapshot, file_len) = {
+        let (theme_mode, entries_snapshot, file_len, can_control) = {
             let app = self.app.read(cx);
             (
                 app.theme_mode,
                 app.log_entries.clone(),
                 app.cached_log_stamp.map(|(_, len)| len),
+                app.can_control_hardware,
             )
         };
         let palette = ThemePalette::for_mode(theme_mode, window.appearance());
         let filtered = filter_entries(&entries_snapshot, self.filter);
         let can_copy = !filtered.is_empty();
-        let can_clear = can_clear_logs(entries_snapshot.is_empty(), file_len, self.clearing);
+        let can_clear =
+            can_control && can_clear_logs(entries_snapshot.is_empty(), file_len, self.clearing);
         let count_text = format!(
             "{} {} shown ({} total)",
             filtered.len(),
@@ -397,6 +399,9 @@ impl Render for LogsView {
             .p_4()
             .gap_3()
             .child(self.render_filter_pills(&palette, cx))
+            .when(!can_control, |el| {
+                el.child(render_read_only_banner(&palette))
+            })
             .child(
                 div()
                     .id("logs-scroll-body")

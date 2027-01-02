@@ -5,7 +5,8 @@ use gpui::{div, prelude::*, rgb, rgba, Context, FontWeight, MouseButton};
 use crate::app::FanSwitcherApp;
 use crate::theme::ThemePalette;
 use crate::update_modal::{
-    truncate_release_notes, UpdateModalState, MAX_RELEASE_NOTES_CHARS, RESTART_WARNING_COPY,
+    truncate_release_notes, UpdateModalState, MAX_RELEASE_NOTES_CHARS, PACKAGE_MANAGED_UPDATE_COPY,
+    RESTART_WARNING_COPY,
 };
 use crate::widgets::{button_primary, button_secondary};
 
@@ -128,12 +129,21 @@ pub(crate) fn render_update_modal(
                         ),
                 );
         }
-        UpdateModalState::Available { info } => {
+        UpdateModalState::Available {
+            info,
+            self_update_supported,
+        } => {
             let version_line = format!("v{} → v{}", info.current_version, info.latest_version);
             let notes = truncate_release_notes(&info.release_notes, MAX_RELEASE_NOTES_CHARS);
             let url = info.release_url.clone();
             let url_display = url.clone();
             let link_hover = palette.text_primary;
+            let notice_copy = if *self_update_supported {
+                RESTART_WARNING_COPY
+            } else {
+                PACKAGE_MANAGED_UPDATE_COPY
+            };
+            let show_update_now = *self_update_supported;
 
             card = card
                 .child(
@@ -182,7 +192,7 @@ pub(crate) fn render_update_modal(
                         .bg(rgb(palette.bg_warn_box))
                         .text_xs()
                         .text_color(rgb(palette.text_warn))
-                        .child(RESTART_WARNING_COPY),
+                        .child(notice_copy),
                 )
                 .child(
                     div()
@@ -193,10 +203,14 @@ pub(crate) fn render_update_modal(
                             button_secondary("btn-update-check", "Check Update", true, palette)
                                 .on_click(cx.listener(|this, _, _, cx| this.open_update_check(cx))),
                         )
-                        .child(
-                            button_primary("btn-update-now", "Update Now", true, palette)
-                                .on_click(cx.listener(|this, _, _, cx| this.confirm_update(cx))),
-                        )
+                        .when(show_update_now, |row| {
+                            row.child(
+                                button_primary("btn-update-now", "Update Now", true, palette)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.confirm_update(cx)),
+                                    ),
+                            )
+                        })
                         .child(
                             button_secondary("btn-update-close", "Close", true, palette).on_click(
                                 cx.listener(|this, _, _, cx| this.close_update_modal(cx)),

@@ -1031,5 +1031,19 @@ mod tests {
         );
         assert!(no_exec_err);
         assert!(!load_settings(&settings_path).start_minimized);
+
+        let (no_icon_err, no_icon_msg) = persist_start_minimized(
+            Some(&settings_path),
+            &enabled_settings,
+            Some(&autostart_path),
+            Some(&exec_path),
+            None,
+        );
+        assert!(!no_icon_err, "unexpected error: {no_icon_msg}");
+        let fallback_desktop = fs::read_to_string(&autostart_path).expect("read fallback desktop");
+        assert!(
+            fallback_desktop.contains("Icon=asusfangui\n"),
+            "expected Icon=asusfangui fallback, got:\n{fallback_desktop}"
+        );
     }
 }

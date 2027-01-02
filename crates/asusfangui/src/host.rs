@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use asus_fan_core::controller::StatusPayload;
 use asus_fan_core::event_log::{LogEntry, MAX_LOG_ENTRIES};
+use asus_fan_core::installer::can_control_hardware;
 
 use crate::backend::{
     format_command_error, installed_icon_path, load_app_icon_bytes, run_privileged_cmd,
@@ -82,7 +83,12 @@ fn is_active_child_event(active_id: Option<u64>, event_id: u64) -> bool {
     active_id == Some(event_id)
 }
 
-fn build_snapshot(status: &StatusPayload, log_entries: &[LogEntry], busy: bool) -> TraySnapshot {
+fn build_snapshot(
+    status: &StatusPayload,
+    log_entries: &[LogEntry],
+    busy: bool,
+    can_control_hardware: bool,
+) -> TraySnapshot {
     TraySnapshot {
         initialized: status.initialized,
         user_mode: status.user_mode.clone(),
@@ -94,6 +100,7 @@ fn build_snapshot(status: &StatusPayload, log_entries: &[LogEntry], busy: bool) 
         gpu_rpm: status.fan_rpm.get("gpu").copied().flatten(),
         alert_level: latest_alert_level(log_entries),
         busy,
+        can_control_hardware,
     }
 }
 
@@ -326,9 +333,11 @@ pub fn run_host(minimized: bool) -> i32 {
     let initial_stamp: Option<(SystemTime, u64)> = event_log.file_stamp();
     let initial_logs = event_log.read_recent(MAX_LOG_ENTRIES);
 
+    let hardware_authorized = can_control_hardware();
     let initialized = Arc::new(AtomicBool::new(initial_status.initialized));
     let mode_busy = Arc::new(AtomicBool::new(false));
-    let initial_snapshot = build_snapshot(&initial_status, &initial_logs, false);
+    let initial_snapshot =
+        build_snapshot(&initial_status, &initial_logs, false, hardware_authorized);
 
     let icon_png = load_app_icon_bytes();
     let icon_theme_path = installed_icon_path()
@@ -389,7 +398,12 @@ pub fn run_host(minimized: bool) -> i32 {
                     cached_logs = log.read_recent(MAX_LOG_ENTRIES);
                 }
                 let busy = mode_busy_for_telemetry.load(Ordering::Acquire);
-                tray_for_telemetry.update_snapshot(build_snapshot(&status, &cached_logs, busy));
+                tray_for_telemetry.update_snapshot(build_snapshot(
+                    &status,
+                    &cached_logs,
+                    busy,
+                    hardware_authorized,
+                ));
             }
         })
         .ok();
@@ -556,7 +570,8 @@ pub fn run_host(minimized: bool) -> i32 {
                     );
                 }
                 TrayCommand::SelectMode(mode) => {
-                    if !initialized.load(Ordering::Acquire)
+                    if !hardware_authorized
+                        || !initialized.load(Ordering::Acquire)
                         || mode_busy.swap(true, Ordering::AcqRel)
                     {
                         continue;

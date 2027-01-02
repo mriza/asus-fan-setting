@@ -18,6 +18,45 @@ use crate::widgets::{button_danger, button_primary, button_secondary};
 
 actions!(asusfangui, [CloseWindow]);
 
+pub const READ_ONLY_BANNER_COPY: &str =
+    "Read-only mode: ask an administrator to run sudo usermod -aG asusfan <username> \
+     and log back in to enable fan control.";
+
+/// Format `READ_ONLY_BANNER_COPY` with `username`, falling back to `<username>`.
+pub fn format_read_only_banner(username: Option<&str>) -> String {
+    let trimmed = username.map(str::trim).filter(|u| !u.is_empty());
+    match trimmed {
+        Some(user) => READ_ONLY_BANNER_COPY.replace("<username>", user),
+        None => READ_ONLY_BANNER_COPY.to_string(),
+    }
+}
+
+/// Resolve the current user name from `USER` or `LOGNAME` for guidance copy.
+pub(crate) fn current_user_label() -> Option<String> {
+    std::env::var("USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("LOGNAME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+}
+
+/// Render the compact warning banner shown when the user lacks hardware control access.
+pub(crate) fn render_read_only_banner(palette: &ThemePalette) -> impl IntoElement {
+    let message = format_read_only_banner(current_user_label().as_deref());
+    div()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(palette.border_warn))
+        .bg(rgb(palette.bg_warn_box))
+        .text_xs()
+        .text_color(rgb(palette.text_warn))
+        .child(message)
+}
+
 const MAIN_MODE_RADIOS: [(MainModeChoice, &str, &str); 3] = [
     (
         MainModeChoice::Factory,
@@ -172,18 +211,19 @@ impl FanSwitcherApp {
             )
             .child(div().h(px(1.0)).my_1().bg(rgb(palette.border_subtle)))
             .child({
+                let can_reset = initialized && self.can_control_hardware && !self.busy;
                 let mut item = div()
                     .id("menu-reset-factory")
                     .px_3()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(if initialized {
+                    .text_color(rgb(if initialized && self.can_control_hardware {
                         palette.text_error
                     } else {
                         palette.text_muted
                     }))
                     .child("Reset to Factory Default");
-                if initialized && !self.busy {
+                if can_reset {
                     item = item
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(hover_bg)))
@@ -385,7 +425,7 @@ impl FanSwitcherApp {
         palette: &ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let enabled = !self.busy;
+        let enabled = self.can_control_hardware && !self.busy;
         div()
             .flex()
             .flex_col()
@@ -653,7 +693,8 @@ impl Render for FanSwitcherApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = ThemePalette::for_mode(self.theme_mode, window.appearance());
         let initialized = self.status.initialized;
-        let can_apply = initialized && !self.busy;
+        let can_control = self.can_control_hardware;
+        let can_apply = initialized && can_control && !self.busy;
 
         div()
             .relative()
@@ -678,6 +719,9 @@ impl Render for FanSwitcherApp {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .when(!can_control, |el| {
+                        el.child(render_read_only_banner(&palette))
+                    })
                     .child(self.render_telemetry_card(&palette, cx))
                     .when(!initialized, |el| {
                         el.child(self.render_uninitialized_body(&palette, cx))

@@ -29,6 +29,7 @@ pub(super) struct BatteryLimitResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BatteryLimitUiState {
     Loading,
+    ReadOnly,
     Unsupported,
     Available(BatteryLimitResponse),
     Error(String),
@@ -113,6 +114,11 @@ fn battery_count_label(count: usize) -> String {
 
 impl SettingsView {
     pub(super) fn load_battery_limit_status(&mut self, cx: &mut Context<Self>) {
+        if !self.app.read(cx).can_control_hardware {
+            self.battery_limit_state = BatteryLimitUiState::ReadOnly;
+            cx.notify();
+            return;
+        }
         let rx = spawn_blocking_task("asusfangui-battery-limit-status", || {
             run_privileged_cmd(&["battery-limit-status"])
                 .and_then(|raw| parse_battery_limit_response(&raw))
@@ -201,7 +207,10 @@ impl SettingsView {
     }
 
     pub(super) fn apply_battery_charge_limit(&mut self, cx: &mut Context<Self>) {
-        if !self.battery_limit_is_available() || self.battery_limit_applying {
+        if !self.app.read(cx).can_control_hardware
+            || !self.battery_limit_is_available()
+            || self.battery_limit_applying
+        {
             return;
         }
 
@@ -354,6 +363,9 @@ impl SettingsView {
 
         let status_text = match &self.battery_limit_state {
             BatteryLimitUiState::Loading => "Checking battery charge-limit support…".to_string(),
+            BatteryLimitUiState::ReadOnly => {
+                "Read-only mode — hardware control requires sudo, wheel, or asusfan group membership.".to_string()
+            }
             BatteryLimitUiState::Unsupported => {
                 "This system does not expose a battery charge threshold.".to_string()
             }

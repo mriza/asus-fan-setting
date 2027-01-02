@@ -19,7 +19,7 @@ use crate::backend::{await_blocking_task, spawn_blocking_task};
 use crate::curve_canvas::PlotRect;
 use crate::curve_editor::{factory_curves_fingerprint, CurveEditorDraft};
 use crate::theme::{resolve_theme, ThemePalette};
-use crate::views::CloseWindow;
+use crate::views::{render_read_only_banner, CloseWindow};
 use crate::widgets::{button_primary, button_secondary};
 use battery_limit::{BatteryLimitUiState, SliderTrackRect};
 
@@ -272,7 +272,10 @@ impl SettingsView {
     }
 
     fn render_footer(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let initialized = self.app.read(cx).status.initialized;
+        let (initialized, can_control) = {
+            let app = self.app.read(cx);
+            (app.status.initialized, app.can_control_hardware)
+        };
         let show_editor_actions = self.active_tab == SettingsTab::FanCurves
             && initialized
             && is_editable_profile(&self.selected_profile);
@@ -296,7 +299,7 @@ impl SettingsView {
                 .as_ref()
                 .is_none_or(CurveEditorDraft::has_any_violation);
             let can_edit = !self.saving && self.draft.is_some();
-            let can_save = !self.saving && self.draft.is_some() && !has_violation;
+            let can_save = can_control && !self.saving && self.draft.is_some() && !has_violation;
             let reset_label: &'static str = if self.selected_profile == "user2" {
                 "Reset to Performance"
             } else {
@@ -355,7 +358,10 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_mode = self.app.read(cx).theme_mode;
+        let (theme_mode, can_control) = {
+            let app = self.app.read(cx);
+            (app.theme_mode, app.can_control_hardware)
+        };
         let appearance = window.appearance();
         let resolved = resolve_theme(theme_mode, appearance);
         let palette = ThemePalette::for_mode(theme_mode, appearance);
@@ -386,6 +392,9 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .when(!can_control, |el| {
+                        el.child(render_read_only_banner(&palette))
+                    })
                     .child(match self.active_tab {
                         SettingsTab::General => self
                             .render_general_tab(&palette, resolved, cx)
