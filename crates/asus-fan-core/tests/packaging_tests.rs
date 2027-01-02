@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use asus_fan_core::installer::run_uninstall;
+use asus_fan_core::installer::{run_install, run_uninstall, InstallOptions};
 use tempfile::TempDir;
 
 fn repo_root() -> PathBuf {
@@ -77,7 +77,10 @@ fn uninstall_without_target_user_cleans_system_artifacts() {
         "etc/systemd/system/rog-fan-control.service",
         "etc/systemd/system/multi-user.target.wants/asus-fan-watch.service",
         "usr/local/bin/asusfanctl",
+        "usr/local/bin/asusfangui",
         "usr/local/bin/asus-fan-ctl",
+        "usr/local/share/applications/asusfangui.desktop",
+        "usr/local/share/icons/hicolor/128x128/apps/asusfangui.png",
         "usr/share/applications/asus-fan-switcher.desktop",
         "usr/local/share/applications/rog-fan-switcher.desktop",
     ];
@@ -104,6 +107,43 @@ fn uninstall_without_target_user_cleans_system_artifacts() {
     }
     assert!(!test_root.join("opt/asus-fan-ctl").exists());
     assert!(!test_root.join("var/lib/asus-fan-ctl").exists());
+}
+
+#[test]
+fn run_install_and_uninstall_refuse_when_system_package_exists() {
+    let tmp = TempDir::new().expect("tempdir");
+    let test_root = tmp.path();
+    let pkg_ctl = test_root.join("usr/bin/asusfanctl");
+    fs::create_dir_all(pkg_ctl.parent().expect("parent")).expect("mkdir");
+    fs::write(&pkg_ctl, b"pkg-ctl").expect("write pkg ctl");
+
+    let opt_ctl = test_root.join("opt/asus-fan-ctl/bin/asusfanctl");
+    fs::create_dir_all(opt_ctl.parent().expect("parent")).expect("mkdir opt");
+    fs::write(&opt_ctl, b"keep").expect("write opt ctl");
+
+    let env = HashMap::from([(
+        "ASUS_FAN_TEST_ROOT".to_string(),
+        test_root.to_string_lossy().into_owned(),
+    )]);
+
+    let install_err = run_install(&InstallOptions::default(), &env)
+        .expect_err("run_install must refuse when /usr/bin/asusfanctl exists");
+    let install_msg = install_err.to_string().to_lowercase();
+    assert!(
+        install_msg.contains("system package") || install_msg.contains("package manager"),
+        "expected conflict error mentioning system package / package manager, got: {install_err}"
+    );
+
+    let uninstall_err =
+        run_uninstall(&env).expect_err("run_uninstall must refuse when /usr/bin/asusfanctl exists");
+    let uninstall_msg = uninstall_err.to_string().to_lowercase();
+    assert!(
+        uninstall_msg.contains("system package") || uninstall_msg.contains("package manager"),
+        "expected conflict error mentioning system package / package manager, got: {uninstall_err}"
+    );
+
+    assert!(pkg_ctl.exists(), "seeded /usr/bin/asusfanctl must remain");
+    assert!(opt_ctl.exists(), "seeded /opt/asus-fan-ctl must remain");
 }
 
 #[test]

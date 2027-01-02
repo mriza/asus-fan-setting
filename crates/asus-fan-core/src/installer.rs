@@ -5,7 +5,7 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -42,10 +42,10 @@ pub const BASE_SUDOERS_COMMANDS: &[&str] = &[
 /// Admin-only 19th subcommand permitted exclusively on manual tarball installs.
 pub const SELF_UPDATE_SUDOERS_COMMAND: &str = "self-update";
 
-/// Exact 19-entry wildcard-free sudoers allowlist suffix (preceded by `<user> `).
-pub const SUDOERS_RULE_PREFIX: &str = "ALL=(root) NOPASSWD: /usr/local/bin/asusfanctl status, /usr/local/bin/asusfanctl status --with-curves, /usr/local/bin/asusfanctl battery-limit-status, /usr/local/bin/asusfanctl set-battery-limit, /usr/local/bin/asusfanctl setup, /usr/local/bin/asusfanctl set-mode factory, /usr/local/bin/asusfanctl set-mode auto, /usr/local/bin/asusfanctl set-mode quiet, /usr/local/bin/asusfanctl set-mode balanced, /usr/local/bin/asusfanctl set-mode performance, /usr/local/bin/asusfanctl set-mode user1, /usr/local/bin/asusfanctl set-mode user2, /usr/local/bin/asusfanctl save-profile user1, /usr/local/bin/asusfanctl save-profile user2, /usr/local/bin/asusfanctl clear-logs, /usr/local/bin/asusfanctl sync, /usr/local/bin/asusfanctl reset, /usr/local/bin/asusfanctl check-update, /usr/local/bin/asusfanctl self-update";
-
 const MANUAL_CTL_PATH: &str = "/usr/local/bin/asusfanctl";
+const MANUAL_GUI_PATH: &str = "/usr/local/bin/asusfangui";
+const MANUAL_ICON_NAME: &str = "asusfangui";
+const ADMIN_GROUPS: &[&str] = &["sudo", "wheel"];
 const HARDWARE_CONTROL_GROUPS: &[&str] = &["sudo", "wheel", "asusfan"];
 
 /// Indicates whether the running binary belongs to a system package or manual install.
@@ -95,7 +95,7 @@ const LEGACY_V1_STATE_FILES: &[&str] = &[
     "mode",
 ];
 
-const USER_ARTIFACT_FILES: &[&str] = &[
+const LEGACY_USER_GUI_FILES: &[&str] = &[
     ".local/bin/asusfangui",
     ".local/bin/asus-fan-switcher",
     ".local/bin/rog-fan-switcher",
@@ -105,14 +105,15 @@ const USER_ARTIFACT_FILES: &[&str] = &[
     ".local/share/icons/hicolor/128x128/apps/asusfangui.png",
     ".local/share/icons/hicolor/128x128/apps/asus-fan-switcher.png",
     ".local/share/icons/hicolor/128x128/apps/asus-rog.png",
-    ".config/autostart/asusfangui.desktop",
 ];
 
+const USER_AUTOSTART_FILE: &str = ".config/autostart/asusfangui.desktop";
 const USER_ARTIFACT_DIRS: &[&str] = &[".config/asusfangui"];
 
 const MAX_USERNAME_LEN: usize = 64;
 const MAX_PASSWD_BUF_BYTES: usize = 1024 * 1024;
 const MAX_USER_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_AUTOSTART_BYTES: u64 = 64 * 1024;
 
 static SYMLINK_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -135,7 +136,6 @@ pub struct TargetUser {
 
 enum StdinSource<'a> {
     Null,
-    File(&'a Path),
     Bytes(&'a [u8]),
 }
 
@@ -412,10 +412,51 @@ pub fn render_manual_sudoers(
     Ok(out)
 }
 
-/// Renders the fixed 19-entry wildcard-free sudoers rule for `target_user`.
-pub fn render_sudoers_rule(target_user: &str) -> Result<String, AsusFanError> {
-    validate_target_username(target_user)?;
-    Ok(format!("{target_user} {SUDOERS_RULE_PREFIX}\n"))
+fn detect_existing_admin_groups() -> Vec<&'static str> {
+    ADMIN_GROUPS
+        .iter()
+        .copied()
+        .filter(|group| lookup_group_gid(group).is_some())
+        .collect()
+}
+
+fn ensure_asusfan_system_group(root_is_empty: bool) {
+    if !root_is_empty || lookup_group_gid("asusfan").is_some() {
+        return;
+    }
+    let Some(groupadd) = find_system_program("groupadd") else {
+        eprintln!(
+            "Warning: groupadd not found; create the 'asusfan' system group manually to grant non-admin fan control."
+        );
+        return;
+    };
+    let status = Command::new(groupadd)
+        .args(["-r", "asusfan"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !matches!(status, Ok(st) if st.success()) && lookup_group_gid("asusfan").is_none() {
+        eprintln!(
+            "Warning: Failed to create 'asusfan' system group via groupadd; non-admin users may need manual group setup."
+        );
+    }
+}
+
+fn check_no_system_package_conflict(root_prefix: &Path, action: &str) -> Result<(), AsusFanError> {
+    let pkg_ctl = root_join(root_prefix, "usr/bin/asusfanctl");
+    if fs::symlink_metadata(&pkg_ctl).is_ok() {
+        let hint = if action == "uninstall" {
+            "Remove it with your package manager (for example: sudo apt remove asus-fan-setting or sudo dnf remove asus-fan-setting)."
+        } else {
+            "Upgrade or remove it with your package manager (apt, dnf, or zypper) before running manual install."
+        };
+        return Err(AsusFanError::StateError(format!(
+            "A system package installation was detected at {}. {hint}",
+            pkg_ctl.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Renders `asusfangui.desktop.in` by substituting `__EXEC__` and `__ICON__`.
@@ -524,9 +565,9 @@ pub fn write_user_file_from_reader(
     Ok(())
 }
 
-/// Removes all current and legacy user-space artifacts inside `home` without following symlinks.
-pub fn remove_user_artifacts_in_home(home: &Path) -> Result<(), AsusFanError> {
-    for rel in USER_ARTIFACT_FILES {
+/// Removes legacy per-user GUI binaries, desktop entries, and icons while preserving config and autostart.
+pub fn remove_legacy_user_gui_files_in_home(home: &Path) -> Result<(), AsusFanError> {
+    for rel in LEGACY_USER_GUI_FILES {
         let rel_path = Path::new(rel);
         let Some(rel_parent) = rel_path.parent() else {
             continue;
@@ -536,6 +577,20 @@ pub fn remove_user_artifacts_in_home(home: &Path) -> Result<(), AsusFanError> {
         }
         remove_file_or_symlink(&home.join(rel_path))?;
     }
+    Ok(())
+}
+
+/// Removes all current and legacy user-space artifacts inside `home` without following symlinks.
+pub fn remove_user_artifacts_in_home(home: &Path) -> Result<(), AsusFanError> {
+    remove_legacy_user_gui_files_in_home(home)?;
+
+    let autostart_rel = Path::new(USER_AUTOSTART_FILE);
+    if let Some(rel_parent) = autostart_rel.parent() {
+        if !has_symlink_ancestor_under(home, rel_parent)? {
+            remove_file_or_symlink(&home.join(autostart_rel))?;
+        }
+    }
+
     for rel in USER_ARTIFACT_DIRS {
         let rel_path = Path::new(rel);
         if let Some(rel_parent) = rel_path.parent() {
@@ -546,6 +601,83 @@ pub fn remove_user_artifacts_in_home(home: &Path) -> Result<(), AsusFanError> {
         remove_dir_or_symlink(&home.join(rel_path))?;
     }
     Ok(())
+}
+
+fn rewrite_legacy_autostart_content(content: &str) -> Option<String> {
+    if !content.contains(".local/bin/asusfangui") {
+        return None;
+    }
+    let mut out = String::with_capacity(content.len() + 32);
+    let mut saw_exec = false;
+    let mut saw_icon = false;
+    for line in content.lines() {
+        if line.starts_with("Exec=") {
+            out.push_str("Exec=/usr/local/bin/asusfangui --minimized\n");
+            saw_exec = true;
+        } else if line.starts_with("Icon=") {
+            out.push_str("Icon=asusfangui\n");
+            saw_icon = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !saw_exec {
+        out.push_str("Exec=/usr/local/bin/asusfangui --minimized\n");
+    }
+    if !saw_icon {
+        out.push_str("Icon=asusfangui\n");
+    }
+    Some(out)
+}
+
+fn migrate_legacy_autostart(user: &TargetUser, helper: &Path) -> Result<(), AsusFanError> {
+    let autostart_rel = Path::new(USER_AUTOSTART_FILE);
+    let Some(rel_parent) = autostart_rel.parent() else {
+        return Ok(());
+    };
+    if has_symlink_ancestor_under(&user.home, rel_parent)? {
+        return Ok(());
+    }
+    let autostart_path = user.home.join(autostart_rel);
+    let meta = match fs::symlink_metadata(&autostart_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_AUTOSTART_BYTES {
+        return Ok(());
+    }
+
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&autostart_path)
+    {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut content = String::new();
+    file.take(MAX_AUTOSTART_BYTES)
+        .read_to_string(&mut content)?;
+
+    let Some(rewritten) = rewrite_legacy_autostart_content(&content) else {
+        return Ok(());
+    };
+    run_as_target_user(
+        user,
+        helper,
+        &[
+            OsStr::new("internal-write-user-file"),
+            OsStr::new("--dest"),
+            autostart_path.as_os_str(),
+            OsStr::new("--mode"),
+            OsStr::new("0644"),
+        ],
+        StdinSource::Bytes(rewritten.as_bytes()),
+    )
 }
 
 fn remove_file_or_symlink(path: &Path) -> Result<(), AsusFanError> {
@@ -838,10 +970,6 @@ fn run_as_target_user(
         StdinSource::Null => {
             cmd.stdin(Stdio::null());
         }
-        StdinSource::File(path) => {
-            let file = File::open(path)?;
-            cmd.stdin(Stdio::from(file));
-        }
         StdinSource::Bytes(_) => {
             cmd.stdin(Stdio::piped());
         }
@@ -929,6 +1057,57 @@ fn run_user_tool_best_effort(target_user: &TargetUser, name: &str, args: &[&OsSt
         }
     }
     let _ = cmd.status();
+}
+
+fn refresh_system_desktop_caches(root_is_empty: bool, apps_dirs: &[&str], icon_dirs: &[&str]) {
+    if !root_is_empty {
+        return;
+    }
+    if let Some(tool) = find_system_program("update-desktop-database") {
+        for dir in apps_dirs {
+            if Path::new(dir).is_dir() {
+                let _ = Command::new(&tool)
+                    .arg(dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+    let touch = find_system_program("touch");
+    let gtk_cache = find_system_program("gtk-update-icon-cache");
+    for dir in icon_dirs {
+        if Path::new(dir).is_dir() {
+            if let Some(ref touch_bin) = touch {
+                let _ = Command::new(touch_bin)
+                    .args(["-c", dir])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            if let Some(ref cache_bin) = gtk_cache {
+                let _ = Command::new(cache_bin)
+                    .args(["-f", "-t", dir])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+fn validate_desktop_file_best_effort(desktop_path: &Path) {
+    if let Some(tool) = find_system_program("desktop-file-validate") {
+        let _ = Command::new(tool)
+            .arg(desktop_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 fn refresh_user_desktop_caches(target_user: &TargetUser, root_is_empty: bool) {
@@ -1020,8 +1199,12 @@ fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), AsusFanError> {
     Ok(())
 }
 
-fn install_sudoers_rule(target_user: &str, sudoers_dir: &Path) -> Result<(), AsusFanError> {
-    let rule = render_sudoers_rule(target_user)?;
+fn install_sudoers_rule_with(
+    sudoers_dir: &Path,
+    admin_groups: &[&str],
+    fallback_user: Option<&str>,
+) -> Result<(), AsusFanError> {
+    let rule = render_manual_sudoers(admin_groups, fallback_user)?;
     fs::create_dir_all(sudoers_dir)?;
     let mut tmp = NamedTempFile::new_in(sudoers_dir)?;
     tmp.write_all(rule.as_bytes())?;
@@ -1177,18 +1360,6 @@ fn resolve_payload_dir(opts: &InstallOptions) -> Result<(PathBuf, Option<TempDir
     download_release_payload_to_temp(None)
 }
 
-fn ensure_no_symlink_under_home(home: &Path, rel: &str) -> Result<(), AsusFanError> {
-    let rel_path = Path::new(rel);
-    if let Some(parent) = rel_path.parent() {
-        if has_symlink_ancestor_under(home, parent)? {
-            return Err(AsusFanError::PrivilegeError(format!(
-                "Refusing to traverse symlink inside target home for {rel}."
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn should_self_escalate(euid: u32, root_prefix: &Path) -> bool {
     euid != 0 && root_prefix.as_os_str().is_empty()
 }
@@ -1241,10 +1412,19 @@ fn run_sudo_command(args: &[OsString], action: &str) -> Result<(), AsusFanError>
     Ok(())
 }
 
-/// Runs the pure-Rust system and user-space installation flow.
+/// Runs the pure-Rust system-wide installation flow with optional legacy per-user migration.
 pub fn run_install(
     opts: &InstallOptions,
     env: &HashMap<String, String>,
+) -> Result<(), AsusFanError> {
+    let admin_groups = detect_existing_admin_groups();
+    run_install_with_admin_groups(opts, env, &admin_groups)
+}
+
+fn run_install_with_admin_groups(
+    opts: &InstallOptions,
+    env: &HashMap<String, String>,
+    admin_groups: &[&str],
 ) -> Result<(), AsusFanError> {
     if std::env::consts::ARCH != "x86_64" {
         return Err(AsusFanError::UpdateFailed(format!(
@@ -1255,14 +1435,18 @@ pub fn run_install(
 
     let root_prefix = resolve_root_prefix(env);
     let root_is_empty = root_prefix.as_os_str().is_empty();
+    check_no_system_package_conflict(&root_prefix, "install")?;
 
-    let target_user = resolve_target_user(env, &root_prefix, true)?
-        .ok_or_else(|| AsusFanError::PrivilegeError("Unable to resolve target user.".into()))?;
+    if let Some(raw_target) = env.get("TARGET_USER").filter(|s| !s.is_empty()) {
+        validate_target_username(raw_target)?;
+    }
 
     let (payload_dir, _stage_guard) = resolve_payload_dir(opts)?;
 
     // Download/verify payload unprivileged first; elevate only for the system install step.
     if should_self_escalate(current_euid(), &root_prefix) {
+        let target_user = resolve_target_user(env, &root_prefix, true)?
+            .ok_or_else(|| AsusFanError::PrivilegeError("Unable to resolve target user.".into()))?;
         let exe = std::env::current_exe().map_err(|err| {
             AsusFanError::PrivilegeError(format!("Failed to resolve current executable: {err}"))
         })?;
@@ -1276,6 +1460,8 @@ pub fn run_install(
         return run_sudo_command(&args, "install");
     }
 
+    let target_user = resolve_target_user(env, &root_prefix, false)?;
+
     let opt_dir = root_join(&root_prefix, "opt/asus-fan-ctl");
     let opt_bin_dir = opt_dir.join("bin");
     let opt_systemd_dir = opt_dir.join("systemd");
@@ -1283,24 +1469,25 @@ pub fn run_install(
     let systemd_etc_dir = root_join(&root_prefix, "etc/systemd/system");
     let sudoers_dir = root_join(&root_prefix, "etc/sudoers.d");
     let usr_local_bin = root_join(&root_prefix, "usr/local/bin");
-
-    // Validate user-space target paths and read desktop template BEFORE stopping watcher or mutating system paths.
-    let gui_bin_rel = ".local/bin/asusfangui";
-    let gui_icon_rel = ".local/share/icons/hicolor/128x128/apps/asusfangui.png";
-    let gui_desktop_rel = ".local/share/applications/asusfangui.desktop";
-    for rel in [gui_bin_rel, gui_icon_rel, gui_desktop_rel] {
-        ensure_no_symlink_under_home(&target_user.home, rel)?;
-    }
-
-    let gui_bin = target_user.home.join(gui_bin_rel);
-    let gui_icon = target_user.home.join(gui_icon_rel);
-    let gui_desktop = target_user.home.join(gui_desktop_rel);
+    let sys_icon = root_join(
+        &root_prefix,
+        "usr/local/share/icons/hicolor/128x128/apps/asusfangui.png",
+    );
+    let sys_desktop = root_join(
+        &root_prefix,
+        "usr/local/share/applications/asusfangui.desktop",
+    );
 
     let desktop_tpl = fs::read_to_string(payload_dir.join("desktop/asusfangui.desktop.in"))?;
-    let desktop_rendered = render_desktop_entry(&desktop_tpl, &gui_bin, &gui_icon);
+    let desktop_rendered = render_desktop_entry(
+        &desktop_tpl,
+        Path::new(MANUAL_GUI_PATH),
+        Path::new(MANUAL_ICON_NAME),
+    );
 
     let is_update = opt_dir.is_dir()
         || usr_local_bin.join("asusfanctl").exists()
+        || usr_local_bin.join("asusfangui").exists()
         || usr_local_bin.join("asus-fan-ctl").exists()
         || systemd_etc_dir.join("asus-fan-boot.service").exists()
         || systemd_etc_dir.join("asus-fan-service.service").exists();
@@ -1311,6 +1498,10 @@ pub fn run_install(
         || opt_dir.join("rog-fan-switcher.py").is_file()
         || systemd_etc_dir.join("asus-fan-service.service").exists();
 
+    // 1. Ensure the `asusfan` system group exists (idempotent, warns if groupadd is absent).
+    ensure_asusfan_system_group(root_is_empty);
+
+    // 2. Stop watcher services before mutating binaries.
     let mut watch_guard = WatchRestartGuard::new(root_is_empty);
     if root_is_empty
         && (is_update
@@ -1322,17 +1513,21 @@ pub fn run_install(
         let _ = run_systemctl(&["stop", "asus-fan-watcher.service"]);
     }
 
-    // 1. Validate and atomically install fixed sudoers allowlist BEFORE replacing binaries.
-    install_sudoers_rule(&target_user.name, &sudoers_dir)?;
+    // 3. Validate and atomically install fixed sudoers allowlist BEFORE replacing binaries.
+    let fallback_user = target_user.as_ref().map(|u| u.name.as_str());
+    install_sudoers_rule_with(&sudoers_dir, admin_groups, fallback_user)?;
 
-    // 2. Atomically install root-owned CLI/daemon and systemd units; enforce 0755 regardless of umask.
+    // 4. Atomically install root-owned CLI/daemon, GUI, systemd units, icon, and desktop entry.
     fs::create_dir_all(&opt_bin_dir)?;
     fs::set_permissions(&opt_dir, fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(&opt_bin_dir, fs::Permissions::from_mode(0o755))?;
 
     let opt_asusfanctl = resolve_install_helper_path(&root_prefix);
+    let opt_asusfangui = opt_bin_dir.join("asusfangui");
     atomic_install_file(0o755, &payload_dir.join("asusfanctl"), &opt_asusfanctl)?;
     fs::set_permissions(&opt_asusfanctl, fs::Permissions::from_mode(0o755))?;
+    atomic_install_file(0o755, &payload_dir.join("asusfangui"), &opt_asusfangui)?;
+    fs::set_permissions(&opt_asusfangui, fs::Permissions::from_mode(0o755))?;
 
     for unit in ACTIVE_SYSTEMD_UNITS {
         atomic_install_file(
@@ -1348,59 +1543,44 @@ pub fn run_install(
     } else {
         opt_asusfanctl.clone()
     };
+    let gui_target = if root_is_empty {
+        PathBuf::from("/opt/asus-fan-ctl/bin/asusfangui")
+    } else {
+        opt_asusfangui.clone()
+    };
     let unit_prefix = if root_is_empty {
         PathBuf::from("/opt/asus-fan-ctl/systemd")
     } else {
         opt_systemd_dir.clone()
     };
     atomic_symlink(&ctl_target, &usr_local_bin.join("asusfanctl"))?;
+    atomic_symlink(&gui_target, &usr_local_bin.join("asusfangui"))?;
 
-    // 3. Stream user-space artifacts through the world-executable root-owned helper as target_user.
-    run_as_target_user(
-        &target_user,
-        &opt_asusfanctl,
-        &[
-            OsStr::new("internal-write-user-file"),
-            OsStr::new("--dest"),
-            gui_bin.as_os_str(),
-            OsStr::new("--mode"),
-            OsStr::new("0755"),
-        ],
-        StdinSource::File(&payload_dir.join("asusfangui")),
-    )?;
-    run_as_target_user(
-        &target_user,
-        &opt_asusfanctl,
-        &[
-            OsStr::new("internal-write-user-file"),
-            OsStr::new("--dest"),
-            gui_icon.as_os_str(),
-            OsStr::new("--mode"),
-            OsStr::new("0644"),
-        ],
-        StdinSource::File(&payload_dir.join("assets/asus-icon.png")),
-    )?;
-    run_as_target_user(
-        &target_user,
-        &opt_asusfanctl,
-        &[
-            OsStr::new("internal-write-user-file"),
-            OsStr::new("--dest"),
-            gui_desktop.as_os_str(),
-            OsStr::new("--mode"),
-            OsStr::new("0644"),
-        ],
-        StdinSource::Bytes(desktop_rendered.as_bytes()),
-    )?;
-
-    run_user_tool_best_effort(
-        &target_user,
-        "desktop-file-validate",
-        &[gui_desktop.as_os_str()],
+    atomic_install_file(0o644, &payload_dir.join("assets/asus-icon.png"), &sys_icon)?;
+    let desktop_parent = sys_desktop.parent().ok_or_else(|| {
+        AsusFanError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Invalid desktop path: {}", sys_desktop.display()),
+        ))
+    })?;
+    fs::create_dir_all(desktop_parent)?;
+    {
+        let mut tmp = NamedTempFile::new_in(desktop_parent)?;
+        tmp.write_all(desktop_rendered.as_bytes())?;
+        tmp.flush()?;
+        tmp.as_file().sync_all()?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))?;
+        tmp.persist(&sys_desktop).map_err(|err| err.error)?;
+    }
+    validate_desktop_file_best_effort(&sys_desktop);
+    refresh_system_desktop_caches(
+        root_is_empty,
+        &["/usr/local/share/applications"],
+        &["/usr/local/share/icons/hicolor"],
     );
-    refresh_user_desktop_caches(&target_user, root_is_empty);
 
-    // 4. Preserve JSON state, archive v1 state files, and remove legacy Python v1/v2 artifacts.
+    // 5. Preserve JSON state, archive v1 state files, and remove legacy Python v1/v2 artifacts.
     if is_v1_upgrade {
         let backup_dir = state_dir.join("legacy-v1-backup");
         fs::create_dir_all(&backup_dir)?;
@@ -1450,7 +1630,30 @@ pub fn run_install(
         remove_file_or_symlink(&path)?;
     }
 
-    // 5. Disable legacy systemd units and activate current units.
+    // 6. Best-effort legacy per-user migration (removes ~/.local/ files, preserves ~/.config/asusfangui/).
+    if let Some(ref user) = target_user {
+        if user.home.is_dir() {
+            if let Err(err) = run_as_target_user(
+                user,
+                &opt_asusfanctl,
+                &[
+                    OsStr::new("internal-remove-user-artifacts"),
+                    OsStr::new("--home"),
+                    user.home.as_os_str(),
+                    OsStr::new("--preserve-config"),
+                ],
+                StdinSource::Null,
+            ) {
+                eprintln!("Warning: Failed to remove legacy per-user GUI files: {err}");
+            }
+            if let Err(err) = migrate_legacy_autostart(user, &opt_asusfanctl) {
+                eprintln!("Warning: Failed to migrate legacy autostart desktop entry: {err}");
+            }
+            refresh_user_desktop_caches(user, root_is_empty);
+        }
+    }
+
+    // 7. Disable legacy systemd units and activate current units.
     for old_unit in LEGACY_SYSTEMD_UNITS {
         if root_is_empty {
             let _ = run_systemctl(&["disable", "--now", old_unit]);
@@ -1499,8 +1702,11 @@ pub fn run_install(
             "- CLI/daemon installed at: {}/bin/asusfanctl (/usr/local/bin/asusfanctl)",
             opt_dir.display()
         );
-        println!("- Desktop GUI installed at: {}", gui_bin.display());
-        println!("- Desktop entry: {}", gui_desktop.display());
+        println!(
+            "- Desktop GUI installed at: {}/bin/asusfangui (/usr/local/bin/asusfangui)",
+            opt_dir.display()
+        );
+        println!("- Desktop entry: {}", sys_desktop.display());
         if is_v1_upgrade {
             println!(
                 "- Upgrade note (v1 -> v2+): Run Setup once via the GUI or sudo asusfanctl setup."
@@ -1515,6 +1721,7 @@ pub fn run_install(
 pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> {
     let root_prefix = resolve_root_prefix(env);
     let root_is_empty = root_prefix.as_os_str().is_empty();
+    check_no_system_package_conflict(&root_prefix, "uninstall")?;
     if should_self_escalate(current_euid(), &root_prefix) {
         let target_user = resolve_target_user(env, &root_prefix, true)?
             .ok_or_else(|| AsusFanError::PrivilegeError("Unable to resolve target user.".into()))?;
@@ -1601,6 +1808,7 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
 
     for path in [
         usr_local_bin.join("asusfanctl"),
+        usr_local_bin.join("asusfangui"),
         usr_local_bin.join("asus-fan-ctl"),
         usr_local_bin.join("asus-fan-service"),
         usr_local_bin.join("asus-fan-watcher"),
@@ -1610,6 +1818,14 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
         sudoers_dir.join("asus-fan-ctl"),
         sudoers_dir.join("rog-fan-ctl"),
         sudoers_dir.join("rog-fan-switcher"),
+        root_join(
+            &root_prefix,
+            "usr/local/share/applications/asusfangui.desktop",
+        ),
+        root_join(
+            &root_prefix,
+            "usr/local/share/icons/hicolor/128x128/apps/asusfangui.png",
+        ),
         root_join(
             &root_prefix,
             "usr/share/applications/asus-fan-switcher.desktop",
@@ -1633,18 +1849,11 @@ pub fn run_uninstall(env: &HashMap<String, String>) -> Result<(), AsusFanError> 
     remove_dir_or_symlink(&opt_dir)?;
     remove_dir_or_symlink(&state_dir)?;
 
-    if root_is_empty {
-        if let Some(tool) = find_system_program("update-desktop-database") {
-            for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
-                let _ = Command::new(&tool)
-                    .arg(dir)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
-    }
+    refresh_system_desktop_caches(
+        root_is_empty,
+        &["/usr/share/applications", "/usr/local/share/applications"],
+        &["/usr/share/icons/hicolor", "/usr/local/share/icons/hicolor"],
+    );
 
     println!(
         "Uninstall complete. Fan curves have been restored to factory defaults and legacy artifacts removed."
@@ -1760,48 +1969,118 @@ mod tests {
     }
 
     #[test]
-    fn render_sudoers_rule_contains_exact_19_fixed_entries_and_no_wildcards() {
-        let rule = render_sudoers_rule("alice").expect("valid username should render rule");
-        assert!(rule.starts_with("alice ALL=(root) NOPASSWD: "));
-        assert!(rule.ends_with('\n'));
-        assert!(
-            !rule.contains('*'),
-            "sudoers rule must not contain wildcards"
-        );
-        assert!(
-            !rule.contains("install") && !rule.contains("uninstall") && !rule.contains("internal-"),
-            "sudoers rule must not include install/uninstall/internal helpers"
-        );
-        let cmd_list = rule
-            .trim()
-            .strip_prefix("alice ALL=(root) NOPASSWD: ")
-            .expect("prefix mismatch");
-        let entries: Vec<&str> = cmd_list.split(", ").collect();
-        assert_eq!(entries.len(), 19, "expected exact 19 sudoers entries");
+    fn remove_legacy_user_gui_files_preserves_config_and_autostart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+
+        for rel in LEGACY_USER_GUI_FILES {
+            let p = home.join(rel);
+            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            fs::write(&p, b"legacy").expect("write");
+        }
+        let settings = home.join(".config/asusfangui/settings.json");
+        fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir settings");
+        fs::write(&settings, b"{\"poll_interval_secs\":5}").expect("write settings");
+        let autostart = home.join(USER_AUTOSTART_FILE);
+        fs::create_dir_all(autostart.parent().expect("parent")).expect("mkdir autostart");
+        fs::write(&autostart, b"[Desktop Entry]\n").expect("write autostart");
+
+        remove_legacy_user_gui_files_in_home(home).expect("remove legacy gui files");
+
+        for rel in LEGACY_USER_GUI_FILES {
+            assert!(!home.join(rel).exists(), "{rel} should be removed");
+        }
         assert_eq!(
-            entries,
-            vec![
-                "/usr/local/bin/asusfanctl status",
-                "/usr/local/bin/asusfanctl status --with-curves",
-                "/usr/local/bin/asusfanctl battery-limit-status",
-                "/usr/local/bin/asusfanctl set-battery-limit",
-                "/usr/local/bin/asusfanctl setup",
-                "/usr/local/bin/asusfanctl set-mode factory",
-                "/usr/local/bin/asusfanctl set-mode auto",
-                "/usr/local/bin/asusfanctl set-mode quiet",
-                "/usr/local/bin/asusfanctl set-mode balanced",
-                "/usr/local/bin/asusfanctl set-mode performance",
-                "/usr/local/bin/asusfanctl set-mode user1",
-                "/usr/local/bin/asusfanctl set-mode user2",
-                "/usr/local/bin/asusfanctl save-profile user1",
-                "/usr/local/bin/asusfanctl save-profile user2",
-                "/usr/local/bin/asusfanctl clear-logs",
-                "/usr/local/bin/asusfanctl sync",
-                "/usr/local/bin/asusfanctl reset",
-                "/usr/local/bin/asusfanctl check-update",
-                "/usr/local/bin/asusfanctl self-update",
-            ]
+            fs::read_to_string(&settings).expect("read settings"),
+            "{\"poll_interval_secs\":5}"
         );
+        assert!(autostart.is_file(), "autostart file must be preserved");
+    }
+
+    #[test]
+    fn rewrite_legacy_autostart_content_updates_only_legacy_exec() {
+        let legacy = "[Desktop Entry]\nType=Application\nName=ASUS Fan\nExec=/home/alice/.local/bin/asusfangui --minimized\nIcon=/home/alice/.local/share/icons/hicolor/128x128/apps/asusfangui.png\n";
+        let rewritten = rewrite_legacy_autostart_content(legacy).expect("should rewrite");
+        assert!(rewritten.contains("Type=Application\n"));
+        assert!(rewritten.contains("Name=ASUS Fan\n"));
+        assert!(rewritten.contains("Exec=/usr/local/bin/asusfangui --minimized\n"));
+        assert!(rewritten.contains("Icon=asusfangui\n"));
+        assert!(!rewritten.contains(".local/bin/asusfangui"));
+
+        let already_sys =
+            "[Desktop Entry]\nExec=/usr/local/bin/asusfangui --minimized\nIcon=asusfangui\n";
+        assert!(rewrite_legacy_autostart_content(already_sys).is_none());
+    }
+
+    #[test]
+    fn install_sudoers_rule_with_empty_admin_and_no_user_emits_asusfan_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sudoers_dir = dir.path().join("etc/sudoers.d");
+        install_sudoers_rule_with(&sudoers_dir, &[], None)
+            .expect("empty admin groups + no fallback user should succeed");
+
+        let sudoers_path = sudoers_dir.join("asusfanctl");
+        assert_eq!(
+            fs::metadata(&sudoers_path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o440
+        );
+        let content = fs::read_to_string(&sudoers_path).expect("read sudoers");
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("%asusfan ALL=(root) NOPASSWD: "));
+        assert!(!content.contains("self-update"));
+        let cmd_count = lines[0]
+            .split_once("NOPASSWD: ")
+            .expect("NOPASSWD")
+            .1
+            .split(", ")
+            .count();
+        assert_eq!(cmd_count, BASE_SUDOERS_COMMANDS.len());
+    }
+
+    #[test]
+    fn run_install_succeeds_without_target_user_or_admin_groups() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let payload = root.join("payload");
+        for rel in REQUIRED_PAYLOAD_FILES {
+            let p = payload.join(rel);
+            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir payload");
+            fs::write(&p, b"dummy").expect("write payload");
+            let mode = if *rel == "asusfanctl" || *rel == "asusfangui" {
+                0o755
+            } else {
+                0o644
+            };
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).expect("set mode");
+        }
+
+        let env = HashMap::from([(
+            "ASUS_FAN_TEST_ROOT".to_string(),
+            root.to_string_lossy().into_owned(),
+        )]);
+        let opts = InstallOptions {
+            payload_dir: Some(payload),
+            ..Default::default()
+        };
+        run_install_with_admin_groups(&opts, &env, &[])
+            .expect("install must succeed with no admin groups");
+
+        let sudoers = fs::read_to_string(root.join("etc/sudoers.d/asusfanctl")).expect("sudoers");
+        assert!(sudoers.contains("%asusfan ALL=(root) NOPASSWD: "));
+        assert!(!sudoers.contains('*'));
+        assert!(root.join("opt/asus-fan-ctl/bin/asusfangui").is_file());
+        assert!(root.join("usr/local/bin/asusfangui").exists());
+        assert!(root
+            .join("usr/local/share/applications/asusfangui.desktop")
+            .is_file());
+        assert!(root
+            .join("usr/local/share/icons/hicolor/128x128/apps/asusfangui.png")
+            .is_file());
     }
 
     #[test]
@@ -2068,7 +2347,7 @@ mod tests {
     }
 
     #[test]
-    fn run_install_preflights_home_symlinks_before_mutating_system_paths() {
+    fn run_install_skips_symlinked_home_ancestors_without_touching_outside() {
         if current_euid() == 0 {
             return;
         }
@@ -2077,9 +2356,12 @@ mod tests {
         let me = lookup_user_by_uid(current_euid()).expect("lookup current user");
         let fake_home = root.join(me.home.strip_prefix("/").unwrap_or(me.home.as_path()));
         let outside = dir.path().join("outside");
+        let outside_file = outside.join("bin/asusfangui");
         fs::create_dir_all(&fake_home).expect("mkdir fake_home");
-        fs::create_dir_all(&outside).expect("mkdir outside");
+        fs::create_dir_all(outside_file.parent().expect("parent")).expect("mkdir outside");
+        fs::write(&outside_file, b"CANARY").expect("write canary");
         symlink(&outside, fake_home.join(".local")).expect("symlink .local");
+        symlink(&outside, fake_home.join(".config")).expect("symlink .config");
 
         let payload = dir.path().join("payload");
         for rel in REQUIRED_PAYLOAD_FILES {
@@ -2105,14 +2387,14 @@ mod tests {
             payload_dir: Some(payload),
             ..Default::default()
         };
-        let err = run_install(&opts, &env).expect_err("symlinked home ancestor must fail");
-        assert!(
-            matches!(err, AsusFanError::PrivilegeError(ref msg) if msg.contains("symlink")),
-            "expected PrivilegeError mentioning symlink, got: {err:?}"
+        run_install(&opts, &env).expect("system-wide install should skip symlinked user dirs");
+        assert_eq!(
+            fs::read_to_string(&outside_file).expect("read canary"),
+            "CANARY",
+            "symlinked .local/.config must never be traversed"
         );
-        assert!(!root.join("etc/sudoers.d/asusfanctl").exists());
-        assert!(!root.join("opt/asus-fan-ctl").exists());
-        assert!(!root.join("usr/local/bin/asusfanctl").exists());
+        assert!(root.join("opt/asus-fan-ctl/bin/asusfangui").is_file());
+        assert!(root.join("usr/local/bin/asusfangui").exists());
     }
 
     #[test]

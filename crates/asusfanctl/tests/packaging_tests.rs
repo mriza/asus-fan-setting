@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use asus_fan_core::installer::SUDOERS_RULE_PREFIX;
+use asus_fan_core::installer::BASE_SUDOERS_COMMANDS;
 use tempfile::TempDir;
 
 fn repo_root() -> PathBuf {
@@ -157,22 +157,34 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
         fs::write(&p, b"legacy").expect("write legacy");
     }
 
-    // Seed legacy user artifacts including asus-rog.png and autostart desktop.
+    // Seed legacy user artifacts including asus-rog.png, settings.json, and autostart desktop.
     let legacy_user_files = [
+        ".local/bin/asusfangui",
         ".local/bin/asus-fan-switcher",
         ".local/bin/rog-fan-switcher",
+        ".local/share/applications/asusfangui.desktop",
         ".local/share/applications/asus-fan-switcher.desktop",
         ".local/share/applications/rog-fan-switcher.desktop",
+        ".local/share/icons/hicolor/128x128/apps/asusfangui.png",
         ".local/share/icons/hicolor/128x128/apps/asus-fan-switcher.png",
         ".local/share/icons/hicolor/128x128/apps/asus-rog.png",
-        ".config/autostart/asusfangui.desktop",
-        ".config/asusfangui/settings.json",
     ];
     for rel in legacy_user_files {
         let p = user_home_in_root.join(rel);
         fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         fs::write(&p, b"legacy-user").expect("write legacy user");
     }
+    let user_settings_path = user_home_in_root.join(".config/asusfangui/settings.json");
+    let user_settings_json = r#"{"poll_interval_secs":5}"#;
+    fs::create_dir_all(user_settings_path.parent().expect("parent")).expect("mkdir settings");
+    fs::write(&user_settings_path, user_settings_json).expect("write settings.json");
+
+    let autostart_path = user_home_in_root.join(".config/autostart/asusfangui.desktop");
+    fs::create_dir_all(autostart_path.parent().expect("parent")).expect("mkdir autostart");
+    let legacy_autostart = format!(
+        "[Desktop Entry]\nType=Application\nName=ASUS Fan Curve Switcher\nExec={home}/.local/bin/asusfangui --minimized\nIcon={home}/.local/share/icons/hicolor/128x128/apps/asusfangui.png\n"
+    );
+    fs::write(&autostart_path, &legacy_autostart).expect("write autostart");
 
     // Run pure-Rust install.
     let install_out = Command::new(bin_path())
@@ -211,7 +223,7 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
         );
     }
 
-    // Installed binaries and sudoers rule match spec.
+    // Installed system-wide binaries and symlinks match spec.
     let installed_ctl = test_root.join("opt/asus-fan-ctl/bin/asusfanctl");
     assert_eq!(
         fs::metadata(&installed_ctl)
@@ -221,7 +233,7 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
             & 0o777,
         0o755
     );
-    let installed_gui = user_home_in_root.join(".local/bin/asusfangui");
+    let installed_gui = test_root.join("opt/asus-fan-ctl/bin/asusfangui");
     assert_eq!(
         fs::read(&installed_gui).expect("read gui"),
         b"DUMMY_GUI_BINARY"
@@ -234,7 +246,18 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
             & 0o777,
         0o755
     );
+    for bin_name in ["asusfanctl", "asusfangui"] {
+        let link = test_root.join("usr/local/bin").join(bin_name);
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("bin symlink metadata")
+                .file_type()
+                .is_symlink(),
+            "expected symlink at /usr/local/bin/{bin_name}"
+        );
+    }
 
+    // Sudoers policy contains %asusfan (18 cmds) and admin group(s) or fallback user (19 cmds).
     let sudoers_path = test_root.join("etc/sudoers.d/asusfanctl");
     assert_eq!(
         fs::metadata(&sudoers_path)
@@ -245,29 +268,86 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
         0o440
     );
     let sudoers = fs::read_to_string(&sudoers_path).expect("read sudoers");
-    assert_eq!(sudoers.trim(), format!("{user} {SUDOERS_RULE_PREFIX}"));
-    let cmd_part = sudoers
-        .trim()
-        .split_once("NOPASSWD: ")
-        .expect("NOPASSWD prefix")
-        .1;
-    assert_eq!(cmd_part.split(", ").count(), 19);
     assert!(!sudoers.contains('*'));
     assert!(!sudoers.contains("--state-dir"));
+    let lines: Vec<&str> = sudoers.lines().collect();
+    assert!(
+        lines.len() >= 2,
+        "expected at least admin/fallback + %asusfan lines, got:\n{sudoers}"
+    );
+    let asusfan_line = lines
+        .iter()
+        .find(|line| line.starts_with("%asusfan ALL=(root) NOPASSWD: "))
+        .expect("missing %asusfan sudoers line");
+    let asusfan_cmds: Vec<&str> = asusfan_line
+        .split_once("NOPASSWD: ")
+        .expect("NOPASSWD")
+        .1
+        .split(", ")
+        .collect();
+    assert_eq!(asusfan_cmds.len(), BASE_SUDOERS_COMMANDS.len());
+    assert!(!asusfan_line.contains("self-update"));
+    for line in &lines {
+        if *line != *asusfan_line {
+            let cmds: Vec<&str> = line
+                .split_once("NOPASSWD: ")
+                .expect("NOPASSWD")
+                .1
+                .split(", ")
+                .collect();
+            assert_eq!(cmds.len(), BASE_SUDOERS_COMMANDS.len() + 1);
+            assert!(line.contains("/usr/local/bin/asusfanctl self-update"));
+        }
+    }
 
-    let desktop_txt =
-        fs::read_to_string(user_home_in_root.join(".local/share/applications/asusfangui.desktop"))
-            .expect("read desktop");
-    assert!(desktop_txt.contains(&format!("Exec={}", installed_gui.display())));
-    assert!(desktop_txt.contains(&format!(
-        "Icon={}",
-        user_home_in_root
-            .join(".local/share/icons/hicolor/128x128/apps/asusfangui.png")
-            .display()
-    )));
+    // System-wide desktop entry and icon match spec.
+    let sys_icon = test_root.join("usr/local/share/icons/hicolor/128x128/apps/asusfangui.png");
+    assert!(sys_icon.is_file(), "expected system-wide icon");
+    assert_eq!(
+        fs::metadata(&sys_icon)
+            .expect("icon metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644
+    );
+    let sys_desktop = test_root.join("usr/local/share/applications/asusfangui.desktop");
+    assert_eq!(
+        fs::metadata(&sys_desktop)
+            .expect("desktop metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644
+    );
+    let desktop_txt = fs::read_to_string(&sys_desktop).expect("read desktop");
+    assert!(desktop_txt.contains("Exec=/usr/local/bin/asusfangui\n"));
+    assert!(desktop_txt.contains("Icon=asusfangui\n"));
     assert!(!desktop_txt.contains("__EXEC__"));
     assert!(!desktop_txt.contains("__ICON__"));
     assert!(!desktop_txt.contains('~'));
+
+    // Legacy per-user GUI files are deleted (no symlink), settings.json preserved, autostart rewritten.
+    let legacy_gui_bin = user_home_in_root.join(".local/bin/asusfangui");
+    assert!(
+        fs::symlink_metadata(&legacy_gui_bin).is_err(),
+        "legacy ~/.local/bin/asusfangui must be deleted with no compatibility symlink"
+    );
+    for rel in legacy_user_files {
+        assert!(
+            fs::symlink_metadata(user_home_in_root.join(rel)).is_err(),
+            "legacy per-user artifact was not removed on install: {rel}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&user_settings_path).expect("read preserved settings.json"),
+        user_settings_json,
+        "~/.config/asusfangui/settings.json must be byte-for-byte preserved on install"
+    );
+    let migrated_autostart = fs::read_to_string(&autostart_path).expect("read autostart");
+    assert!(migrated_autostart.contains("Exec=/usr/local/bin/asusfangui --minimized\n"));
+    assert!(migrated_autostart.contains("Icon=asusfangui\n"));
+    assert!(!migrated_autostart.contains(".local/bin/asusfangui"));
 
     for unit in [
         "asus-fan-boot.service",
@@ -310,6 +390,13 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
     assert!(!test_root.join("opt/asus-fan-ctl").exists());
     assert!(!test_root.join("var/lib/asus-fan-ctl").exists());
     assert!(!test_root.join("usr/local/bin/asusfanctl").exists());
+    assert!(!test_root.join("usr/local/bin/asusfangui").exists());
+    assert!(!test_root
+        .join("usr/local/share/applications/asusfangui.desktop")
+        .exists());
+    assert!(!test_root
+        .join("usr/local/share/icons/hicolor/128x128/apps/asusfangui.png")
+        .exists());
     assert!(!test_root.join("etc/sudoers.d/asusfanctl").exists());
     for rel in legacy_user_files {
         assert!(
@@ -317,12 +404,12 @@ fn install_and_uninstall_preserve_state_and_clean_all_legacy_artifacts() {
             "expected user artifact removed on uninstall: {rel}"
         );
     }
-    assert!(!installed_gui.exists());
+    assert!(!autostart_path.exists());
     assert!(!user_home_in_root.join(".config/asusfangui").exists());
 }
 
 #[test]
-fn install_replaces_user_symlinks_without_following_canary() {
+fn install_unlinks_user_symlinks_without_following_canary() {
     let (user, home) = current_user_and_home();
     let tmp = TempDir::new().expect("tempdir");
     let test_root = tmp.path().join("test_root");
@@ -333,14 +420,15 @@ fn install_replaces_user_symlinks_without_following_canary() {
     fs::write(&canary, canary_content).expect("write canary");
 
     let target_home = test_root.join(home.trim_start_matches('/'));
-    let destinations = [
+    let legacy_links = [
         target_home.join(".local/bin/asusfangui"),
         target_home.join(".local/share/icons/hicolor/128x128/apps/asusfangui.png"),
         target_home.join(".local/share/applications/asusfangui.desktop"),
+        target_home.join(".config/autostart/asusfangui.desktop"),
     ];
-    for dest in &destinations {
-        fs::create_dir_all(dest.parent().expect("parent")).expect("mkdir");
-        std::os::unix::fs::symlink(&canary, dest).expect("symlink canary");
+    for link in &legacy_links {
+        fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(&canary, link).expect("symlink canary");
     }
 
     let out = Command::new(bin_path())
@@ -359,21 +447,27 @@ fn install_replaces_user_symlinks_without_following_canary() {
     assert_eq!(
         fs::read_to_string(&canary).expect("read canary"),
         canary_content,
-        "canary file outside .local/ must remain untouched"
+        "canary file outside home must remain untouched"
     );
-    for dest in &destinations {
-        let meta = fs::symlink_metadata(dest).expect("dest metadata");
+    // Legacy .local/ symlinks were unlinked cleanly without following the target.
+    for link in &legacy_links[..3] {
         assert!(
-            !meta.file_type().is_symlink(),
-            "destination must no longer be a symlink: {}",
-            dest.display()
-        );
-        assert!(
-            meta.file_type().is_file(),
-            "destination must be a regular file: {}",
-            dest.display()
+            fs::symlink_metadata(link).is_err(),
+            "legacy symlink should be removed: {}",
+            link.display()
         );
     }
+    // Autostart symlink must NOT be followed or rewritten into the canary.
+    assert!(
+        fs::symlink_metadata(&legacy_links[3])
+            .expect("autostart symlink still exists")
+            .file_type()
+            .is_symlink(),
+        "symlinked autostart file must not be followed/replaced"
+    );
+    // System-wide GUI binary was installed.
+    assert!(test_root.join("opt/asus-fan-ctl/bin/asusfangui").is_file());
+    assert!(test_root.join("usr/local/bin/asusfangui").exists());
 }
 
 #[test]

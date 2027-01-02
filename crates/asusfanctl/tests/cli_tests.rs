@@ -742,12 +742,40 @@ fn cli_internal_write_and_remove_user_artifacts_roundtrip() {
         );
     }
 
-    // Seed config dir and unrelated file, then run internal-remove-user-artifacts.
+    // Seed config dir, autostart, legacy local file, and unrelated file.
+    let legacy_local = home.join(".local/bin/asusfangui");
+    fs::create_dir_all(legacy_local.parent().unwrap()).unwrap();
+    fs::write(&legacy_local, b"legacy-gui").unwrap();
+    let autostart = home.join(".config/autostart/asusfangui.desktop");
+    fs::create_dir_all(autostart.parent().unwrap()).unwrap();
+    fs::write(&autostart, b"[Desktop Entry]\n").unwrap();
     fs::create_dir_all(dest_cfg.parent().unwrap()).unwrap();
     fs::write(&dest_cfg, b"{}").unwrap();
     let keep_file = home.join(".config/keep.txt");
     fs::write(&keep_file, b"keep").unwrap();
 
+    // With --preserve-config, legacy .local/ files are removed while config and autostart stay.
+    let preserve_out = Command::new(bin_path())
+        .args([
+            "internal-remove-user-artifacts",
+            "--home",
+            home.to_str().unwrap(),
+            "--preserve-config",
+        ])
+        .output()
+        .expect("spawn internal-remove-user-artifacts --preserve-config");
+    assert!(
+        preserve_out.status.success(),
+        "internal-remove-user-artifacts --preserve-config failed: {}",
+        String::from_utf8_lossy(&preserve_out.stderr)
+    );
+    assert!(!legacy_local.exists());
+    assert!(dest_cfg.is_file());
+    assert!(autostart.is_file());
+    assert_eq!(fs::read_to_string(&keep_file).unwrap(), "keep");
+
+    // Re-seed .local/bin/asusfangui, then run full internal-remove-user-artifacts without flag.
+    fs::write(&legacy_local, b"legacy-gui").unwrap();
     let rm_out = Command::new(bin_path())
         .args([
             "internal-remove-user-artifacts",
@@ -762,6 +790,7 @@ fn cli_internal_write_and_remove_user_artifacts_roundtrip() {
         String::from_utf8_lossy(&rm_out.stderr)
     );
     assert!(!dest_bin.exists());
+    assert!(!autostart.exists());
     assert!(!home.join(".config/asusfangui").exists());
     assert_eq!(fs::read_to_string(&keep_file).unwrap(), "keep");
 }

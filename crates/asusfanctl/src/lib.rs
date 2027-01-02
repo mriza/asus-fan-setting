@@ -18,8 +18,8 @@ use asus_fan_core::curves::EDITABLE_PROFILE_NAMES;
 use asus_fan_core::error::AsusFanError;
 use asus_fan_core::event_log::{LogEntry, LogLevel};
 use asus_fan_core::installer::{
-    remove_user_artifacts_in_home, run_install, run_uninstall, write_user_file_from_reader,
-    InstallOptions,
+    current_install_origin, remove_legacy_user_gui_files_in_home, remove_user_artifacts_in_home,
+    run_install, run_uninstall, write_user_file_from_reader, InstallOptions, InstallOrigin,
 };
 use asus_fan_core::state::{StateStore, DEFAULT_STATE_DIR};
 use asus_fan_core::updater::{
@@ -247,6 +247,9 @@ enum Commands {
         /// Target user's home directory.
         #[arg(long)]
         home: PathBuf,
+        /// Preserve ~/.config/asusfangui and ~/.config/autostart/asusfangui.desktop.
+        #[arg(long)]
+        preserve_config: bool,
     },
 }
 
@@ -601,8 +604,9 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
             Ok(())
         }
         Commands::SelfUpdate => {
-            execute_self_update(
+            execute_self_update_with_origin(
                 &controller,
+                current_install_origin(),
                 euid,
                 sudo_user,
                 dry_run,
@@ -635,11 +639,39 @@ fn execute(cli: Cli, euid: u32, sudo_user: Option<&str>) -> Result<(), CliError>
             write_user_file_from_reader(&dest, parsed_mode, &mut io::stdin().lock())?;
             Ok(())
         }
-        Commands::InternalRemoveUserArtifacts { home } => {
-            remove_user_artifacts_in_home(&home)?;
+        Commands::InternalRemoveUserArtifacts {
+            home,
+            preserve_config,
+        } => {
+            if preserve_config {
+                remove_legacy_user_gui_files_in_home(&home)?;
+            } else {
+                remove_user_artifacts_in_home(&home)?;
+            }
             Ok(())
         }
     }
+}
+
+fn execute_self_update_with_origin<W, F>(
+    controller: &FanController,
+    origin: InstallOrigin,
+    euid: u32,
+    sudo_user: Option<&str>,
+    dry_run: bool,
+    writer: W,
+    installer: F,
+) -> Result<(), AsusFanError>
+where
+    W: Write,
+    F: FnOnce(&str, &str) -> Result<SelfUpdateResult, AsusFanError>,
+{
+    if origin == InstallOrigin::SystemPackage {
+        return Err(AsusFanError::UpdateFailed(
+            "self-update is disabled for system package installs. Upgrade with your package manager (apt, dnf, or zypper).".to_string(),
+        ));
+    }
+    execute_self_update(controller, euid, sudo_user, dry_run, writer, installer)
 }
 
 fn execute_self_update<W, F>(
@@ -853,5 +885,33 @@ mod tests {
         assert_eq!(json["supported_batteries"], 1);
         assert_eq!(json["current_threshold"], 80);
         assert_eq!(json["saved_threshold"], 80);
+    }
+
+    #[test]
+    fn self_update_refuses_system_package_origin() {
+        let tmp = TempDir::new().expect("tempdir");
+        let controller = FanController::new(StateStore::new(tmp.path()), false);
+        let mut out = Vec::new();
+        let mut installer_called = false;
+
+        let res = execute_self_update_with_origin(
+            &controller,
+            InstallOrigin::SystemPackage,
+            0,
+            Some("alice"),
+            false,
+            &mut out,
+            |_ver, _user| {
+                installer_called = true;
+                panic!("system package self-update must never invoke installer");
+            },
+        );
+
+        assert!(!installer_called);
+        assert!(out.is_empty());
+        assert!(
+            matches!(res, Err(AsusFanError::UpdateFailed(ref msg)) if msg.contains("package manager")),
+            "expected UpdateFailed mentioning package manager, got: {res:?}"
+        );
     }
 }
