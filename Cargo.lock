@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "asus-fan-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "asusfanctl"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "asus-fan-core",
  "clap",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "asusfangui"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "asus-fan-core",
  "futures-lite",

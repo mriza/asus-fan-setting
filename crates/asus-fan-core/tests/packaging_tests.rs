@@ -177,22 +177,59 @@ fn active_metadata_references_v088_not_legacy_installer_assets() {
 }
 
 #[test]
-fn release_and_ci_workflows_publish_and_guard_v088_assets() {
+fn release_and_ci_workflows_publish_and_guard_v010_assets() {
     let root = repo_root();
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
         .expect("read release workflow");
+    assert!(release.contains("asus-fan-setting_${{ steps.version.outputs.version }}_amd64.deb"));
+    assert!(release.contains("asus-fan-setting-${{ steps.version.outputs.version }}-1.x86_64.rpm"));
     assert!(release.contains("asus-fan-setting-${{ github.ref_name }}-linux-x86_64.tar.gz"));
     assert!(release.contains("asusfanctl-linux-x86_64"));
     assert!(release.contains("SHA256SUMS.txt"));
+    assert!(release.contains("sha256sum \"${DEB_FILE}\" \"${RPM_FILE}\" \"${TARBALL}\" asusfanctl-linux-x86_64 > SHA256SUMS.txt"));
+    assert!(release.contains("visudo -cf packaging/deb/sudoers"));
+    assert!(release.contains("visudo -cf packaging/rpm/sudoers"));
+    assert!(release
+        .contains("sed 's|ExecStart=/usr/local/bin/asusfanctl|ExecStart=/usr/bin/asusfanctl|g'"));
+    assert!(release.contains("Exec=/usr/bin/asusfangui"));
+    assert!(release.contains("Icon=asusfangui"));
+    assert!(release.contains("dpkg-deb --root-owner-group --build"));
+    assert!(release.contains("dpkg-deb --info"));
+    assert!(release.contains("dpkg-deb --contents"));
+    assert!(release.contains("rpmbuild"));
+    assert!(release.contains("app_version ${VERSION}"));
+    assert!(release.contains("rpm -qp --requires"));
+    assert!(release.contains("rpm -qpl"));
+    assert!(release.contains("rpm -qp --scripts"));
+    assert!(release.contains("chmod 0440"));
+    assert!(release.contains("@VERSION@"));
+    assert!(release.contains("@DEPENDS@"));
     assert!(release.contains("grep -Eq '(^|/)[^/]+\\.(sh|py)$'"));
     assert!(release.contains("systemd/asus-fan-watch.service"));
     assert!(release.contains("desktop/asusfangui.desktop.in"));
     assert!(
         !release.contains("install.sh"),
-        "v0.9.0 must not publish install.sh"
+        "v0.10.0 must not publish install.sh"
     );
 
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci workflow");
+    assert!(ci.contains("rpm"));
+    assert!(ci.contains("visudo -cf packaging/deb/sudoers"));
+    assert!(ci.contains("visudo -cf packaging/rpm/sudoers"));
+    assert!(
+        ci.contains("sed 's|ExecStart=/usr/local/bin/asusfanctl|ExecStart=/usr/bin/asusfanctl|g'")
+    );
+    assert!(ci.contains("Exec=/usr/bin/asusfangui"));
+    assert!(ci.contains("Icon=asusfangui"));
+    assert!(ci.contains("dpkg-deb --root-owner-group --build"));
+    assert!(ci.contains("dpkg-deb --info"));
+    assert!(ci.contains("dpkg-deb --contents"));
+    assert!(ci.contains("rpmbuild"));
+    assert!(ci.contains("app_version ${VERSION}"));
+    assert!(ci.contains("rpm -qp --requires"));
+    assert!(ci.contains("rpm -qpl"));
+    assert!(ci.contains("rpm -qp --scripts"));
+    assert!(ci.contains("grep -Eq '(^|/)[^/]+\\.(sh|py)$'"));
     assert!(ci.contains("test -z \"$(git ls-files '*.sh' '*.py')\""));
 }
 
